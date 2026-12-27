@@ -72,13 +72,13 @@ struct ControllerPickerSheet: View {
 
     private func row(_ controller: DetectedController) -> some View {
         let added = model.isAdded(controller)
-        let selected = !added && selection.contains(controller.id)
+        let selected = !added && selection.ids.contains(controller.id)
 
         return Button {
             if selected {
-                selection.remove(controller.id)
+                selection.ids.remove(controller.id)
             } else {
-                selection.insert(controller.id)
+                selection.ids.insert(controller.id)
             }
         } label: {
             StationRow(leading: .symbol(controller.iconSystemName, highlighted: selected), title: controller.name) {

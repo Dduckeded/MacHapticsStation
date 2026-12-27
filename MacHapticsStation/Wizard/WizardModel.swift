@@ -57,6 +57,11 @@ final class WizardModel: ObservableObject {
         detector.start()
     }
 
+    func stopDetection() {
+        detector?.stop()
+        isDetecting = false
+    }
+
     // MARK: - Navigation
 
     func advance() {
@@ -80,16 +85,17 @@ final class WizardModel: ObservableObject {
     private func go(to target: WizardPage) {
         guard target != page else { return }
         let forward = target.rawValue > page.rawValue
-        let slide = { [weak self] in
-            withAnimation(Self.slideAnimation) { self?.page = target }
-        }
         if forward == isMovingForward {
-            slide()
+            slide(to: target)
         } else {
             // The outgoing page must re-render with the new transition before it is removed.
             isMovingForward = forward
-            DispatchQueue.main.async(execute: slide)
+            DispatchQueue.main.async { [weak self] in self?.slide(to: target) }
         }
+    }
+
+    private func slide(to target: WizardPage) {
+        withAnimation(Self.slideAnimation) { page = target }
     }
 
     // MARK: - Controllers
@@ -188,8 +194,7 @@ final class WizardModel: ObservableObject {
     /// Flydigi controllers prefer X-Haptics and others the adaptive engine.
     private func saveEngineChoice() {
         guard let index = savedControllers.firstIndex(where: { $0.id == selectedControllerID }) else { return }
-        let isFlydigi = savedControllers[index].vendorID == DetectedController.flydigiVendorID
-        let preferred: EngineChoice = isFlydigi ? .xhaptics : .adaptive
+        let preferred: EngineChoice = savedControllers[index].isFlydigi ? .xhaptics : .adaptive
         savedControllers[index].engineChoice =
             selectedEngines.contains(preferred) ? preferred : selectedEngines.first
         store?.save(savedControllers)

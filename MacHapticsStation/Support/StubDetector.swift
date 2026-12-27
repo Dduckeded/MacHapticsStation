@@ -10,7 +10,7 @@ final class StubDetector: ControllerDetecting {
         DetectedController(
             id: "37D7:2401:STUB0001",
             name: "Flydigi APEX 6",
-            vendorID: DetectedController.flydigiVendorID,
+            vendorID: 0x37D7,
             productID: 0x2401,
             serialNumber: "STUB0001"
         ),

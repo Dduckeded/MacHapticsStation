@@ -58,11 +58,9 @@ struct StationRow<Accessory: View>: View {
         .padding(.vertical, 8)
         .frame(minHeight: RowMetrics.minHeight)
         .background {
-            let shape = RoundedRectangle(cornerRadius: RowMetrics.cornerRadius, style: .continuous)
-            shape.fill(Color(nsColor: .controlBackgroundColor))
-            if hover.isHovering && isEnabled {
-                shape.fill(Color.primary.opacity(0.06))
-            }
+            // `controlBackgroundColor` matches the window in dark mode, so tint with `primary` instead.
+            RoundedRectangle(cornerRadius: RowMetrics.cornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(hover.isHovering && isEnabled ? 0.1 : 0.05))
         }
         .contentShape(RoundedRectangle(cornerRadius: RowMetrics.cornerRadius, style: .continuous))
         .opacity(isEnabled ? 1 : 0.5)
@@ -110,8 +108,10 @@ extension StationRow where Accessory == EmptyView {
 }
 
 extension SavedController {
-    /// Mirrors `DetectedController.iconSystemName` for persisted controllers.
-    var iconSystemName: String {
-        vendorID == DetectedController.flydigiVendorID ? "gamecontroller.fill" : "gamecontroller"
+    var isFlydigi: Bool {
+        vendorID.map { DetectedController.flydigiVendorIDs.contains($0) } ?? false
     }
+
+    /// Mirrors `DetectedController.iconSystemName` for persisted controllers.
+    var iconSystemName: String { isFlydigi ? "gamecontroller.fill" : "gamecontroller" }
 }
