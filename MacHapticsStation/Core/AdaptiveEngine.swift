@@ -1,29 +1,20 @@
 import Foundation
 
-// MARK: - Self-developed adaptive haptics engine (placeholder)
+// MARK: - Self-developed adaptive haptics engine
 //
-// ARCHITECTURE NOTE (for the backend team):
-// This engine is the "自研自适应算法引擎" option. The real DSP design is
-// pending product requirements from the project owner. The skeleton below
-// fixes the integration surface NOW so the wizard, settings UI and engine
-// manager can be built against it:
+// Live pipeline (Core/Runtime):
+//   game / default-output audio → CoreAudio Process Tap
+//   → 20 ms FFT features (AudioFeatureSpec)
+//   → kNN classifier against the newest game profile (heuristic fallback)
+//   → per-category rumble gains → Flydigi APEX 6 HID (or log-only output)
 //
-//   install()  -> registers the engine locally (no external dependencies)
-//   start()    -> TODO: create CoreAudio Process Tap, run adaptive DSP,
-//                 deliver rumble to controllers over HID
-//   stop()     -> TODO: tear down tap + HID output
-//
-// Planned pipeline (subject to the owner's requirements):
-//   system audio -> CoreAudio Process Tap -> adaptive DSP
-//     (band splitting, transient detection, auto-gain)
-//   -> per-controller HID force-feedback output (standard rumble reports,
-//     works with generic HID gamepads, not just Flydigi hardware)
+// install() stays a local registration step with no external dependencies.
 
 /// The self-developed adaptive haptics engine.
-/// Currently a functional placeholder: it "installs" instantly and
-/// start/stop are no-ops. Real DSP lands here once requirements arrive.
 final class AdaptiveEngine: HapticEngine {
     let choice: EngineChoice = .adaptive
+
+    private let runtime = AdaptiveRuntime()
 
     private static var supportRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -35,8 +26,7 @@ final class AdaptiveEngine: HapticEngine {
     }
 
     var isRunning: Bool {
-        // TODO: report the real DSP pipeline state.
-        false
+        runtime.isRunning
     }
 
     func install(onProgress: @escaping (Double, String) -> Void) async throws {
@@ -53,10 +43,16 @@ final class AdaptiveEngine: HapticEngine {
     }
 
     func start() async throws {
-        // TODO: real pipeline (Process Tap -> adaptive DSP -> HID output).
+        runtime.profileURL = AdaptiveRuntime.newestProfileURL()
+        if let pid = GameProcessFinder.detectTargetPID() {
+            runtime.targetPID = pid
+        } else {
+            runtime.targetPID = nil
+        }
+        try runtime.start()
     }
 
     func stop() {
-        // TODO: tear down pipeline.
+        runtime.stop()
     }
 }
