@@ -2,6 +2,13 @@ import Foundation
 
 // MARK: - Controllers
 
+/// How the controller is physically connected to the Mac.
+enum ControllerTransport: String, Codable, Hashable {
+    case usb          // wired or 2.4G receiver dongle
+    case bluetooth
+    case unknown
+}
+
 /// A game controller currently detected on this Mac.
 struct DetectedController: Identifiable, Hashable {
     /// Stable identity, format "VID:PID:SERIAL" (serial may be empty).
@@ -11,19 +18,22 @@ struct DetectedController: Identifiable, Hashable {
     let productID: Int?
     let serialNumber: String?
     let isFlydigi: Bool
+    let transport: ControllerTransport
 
     init(
         id: String,
         name: String,
         vendorID: Int? = nil,
         productID: Int? = nil,
-        serialNumber: String? = nil
+        serialNumber: String? = nil,
+        transport: ControllerTransport = .unknown
     ) {
         self.id = id
         self.name = name
         self.vendorID = vendorID
         self.productID = productID
         self.serialNumber = serialNumber
+        self.transport = transport
         self.isFlydigi = (vendorID.map { Self.flydigiVendorIDs.contains($0) } ?? false)
     }
 
