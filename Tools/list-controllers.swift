@@ -12,7 +12,7 @@ struct ListControllers {
                     let vid = String(format: "%04X", controller.vendorID ?? 0)
                     let pid = String(format: "%04X", controller.productID ?? 0)
                     let serial = controller.serialNumber ?? ""
-                    print("\(vid):\(pid)  \(controller.name)  (\(serial))")
+                    print("\(vid):\(pid)  \(controller.name)  (\(serial), \(controller.transport.rawValue))")
                 }
             }
             fflush(stdout)
