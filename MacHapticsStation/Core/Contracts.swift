@@ -24,10 +24,11 @@ struct DetectedController: Identifiable, Hashable {
         self.vendorID = vendorID
         self.productID = productID
         self.serialNumber = serialNumber
-        self.isFlydigi = (vendorID == Self.flydigiVendorID)
+        self.isFlydigi = (vendorID.map { Self.flydigiVendorIDs.contains($0) } ?? false)
     }
 
-    static let flydigiVendorID = 0x37D7
+    /// Flydigi vendor IDs: 0x37D7 over USB, 0x3537 over Bluetooth.
+    static let flydigiVendorIDs: Set<Int> = [0x37D7, 0x3537]
 
     /// SF Symbol name for the row icon shown in all controller lists.
     var iconSystemName: String { isFlydigi ? "gamecontroller.fill" : "gamecontroller" }
