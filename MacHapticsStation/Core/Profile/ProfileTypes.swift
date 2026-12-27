@@ -30,12 +30,19 @@ enum HapticCategory: String, Codable, CaseIterable, Identifiable {
 //   dim 0..23 : 10*log10(band power + 1e-10) per band, then the 24-dim
 //               band vector is mean-subtracted and L2-normalized
 //   dim 24    : spectral flux vs previous frame
-//               (L2 norm of the raw band-energy difference)
+//               (L2 norm of the raw band-energy difference; 0 on the
+//               first frame)
 //   dim 25    : log2(spectral centroid in Hz + 1)
 //   dim 26    : log2(85% spectral rolloff frequency + 1)
-//   dim 27    : RMS in dB mapped to 0...1  (20*log10(rms+1e-10)/60, clamped)
-//   dim 28    : zero-crossing rate 0...1
+//   dim 27    : RMS mapped to 0...1:
+//               clamp((20*log10(rms + 1e-10) + 60) / 60, 0, 1)
+//               (0 dBFS -> 1, -60 dBFS -> 0)
+//   dim 28    : zero-crossing rate 0...1 (crossings / 1023)
 // Total: 29 dimensions, order fixed as above.
+//
+// FFT details for parity between offline trainer and runtime analyzer:
+// symmetric Hann window, one-sided DFT with power = squared magnitude
+// (DC and Nyquist bins not doubled).
 
 enum AudioFeatureSpec {
     static let version = 1
