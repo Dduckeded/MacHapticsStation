@@ -1,0 +1,108 @@
+import Foundation
+
+// MARK: - Controllers
+
+/// A game controller currently detected on this Mac.
+struct DetectedController: Identifiable, Hashable {
+    /// Stable identity, format "VID:PID:SERIAL" (serial may be empty).
+    let id: String
+    let name: String
+    let vendorID: Int?
+    let productID: Int?
+    let serialNumber: String?
+    let isFlydigi: Bool
+
+    init(
+        id: String,
+        name: String,
+        vendorID: Int? = nil,
+        productID: Int? = nil,
+        serialNumber: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.vendorID = vendorID
+        self.productID = productID
+        self.serialNumber = serialNumber
+        self.isFlydigi = (vendorID == Self.flydigiVendorID)
+    }
+
+    static let flydigiVendorID = 0x37D7
+
+    /// SF Symbol name for the row icon shown in all controller lists.
+    var iconSystemName: String { isFlydigi ? "gamecontroller.fill" : "gamecontroller" }
+}
+
+/// A controller the user has added to Mac Haptics Station (persisted).
+struct SavedController: Identifiable, Codable, Hashable {
+    var id: String
+    var name: String
+    var vendorID: Int?
+    var productID: Int?
+    var serialNumber: String?
+    /// Preferred engine for this controller (nil until the engine page).
+    var engineChoice: EngineChoice?
+}
+
+// MARK: - Engines
+
+enum EngineChoice: String, Codable, CaseIterable, Identifiable {
+    case xhaptics
+    case adaptive
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .xhaptics: return "使用飞智 X-Haptics 引擎"
+        case .adaptive: return "使用自研自适应算法引擎"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .xhaptics: return "飞智官方音频振动方案，推荐使用飞智手柄时选择"
+        case .adaptive: return "通用振动方案，兼容性强"
+        }
+    }
+}
+
+/// High-level state of an engine installation, published to the wizard UI.
+enum InstallPhase: Equatable {
+    case idle
+    case running(progress: Double, statusText: String)  // progress 0...1
+    case done
+    case failed(String)
+}
+
+/// A vibration engine backend. Implemented in Core/ (backend team).
+protocol HapticEngine: AnyObject {
+    var choice: EngineChoice { get }
+    var isInstalled: Bool { get }
+    /// Install the engine. Reports progress (0...1) and short status text.
+    func install(onProgress: @escaping (Double, String) -> Void) async throws
+    func start() async throws
+    func stop()
+    var isRunning: Bool { get }
+}
+
+// MARK: - Detection & persistence (backend team)
+
+protocol ControllerDetecting: AnyObject {
+    /// Called on the main thread whenever the set of detected controllers changes.
+    var onControllersChanged: (([DetectedController]) -> Void)? { get set }
+    func start()
+    func stop()
+}
+
+protocol ControllerStoring: AnyObject {
+    func load() -> [SavedController]
+    func save(_ controllers: [SavedController])
+}
+
+// MARK: - App-level settings
+
+struct AppSettings: Codable {
+    var installedEngines: [EngineChoice] = []
+    var setupCompleted: Bool = false
+}
