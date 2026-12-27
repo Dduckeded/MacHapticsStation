@@ -17,12 +17,12 @@ fi
 
 # Compile every Swift source under MacHapticsStation/.
 sources=(MacHapticsStation/MacHapticsStationApp.swift
-         MacHapticsStation/Core/*.swift
+         MacHapticsStation/Core/**/*.swift
          MacHapticsStation/Wizard/*.swift
          MacHapticsStation/Support/*.swift)
 
 swiftc -parse-as-library -O \
-  -target arm64-apple-macosx14.0 \
+  -target arm64-apple-macosx14.2 \
   -framework SwiftUI -framework AppKit -framework GameController -framework IOKit \
   "${sources[@]}" \
   -o "$app/Contents/MacOS/MacHapticsStation"
