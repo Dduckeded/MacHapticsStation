@@ -7,6 +7,9 @@ enum RowMetrics {
     static let spacing: CGFloat = 8
     static let iconDiameter: CGFloat = 32
     static let listWidth: CGFloat = 460
+    /// Padding inside a row list's `ScrollView`. The scroll view clips its content, and a
+    /// row's focus ring is drawn outside the row, so rows must not touch the edges.
+    static let listInset: CGFloat = 12
 }
 
 /// Content of the circular container on the left of a row.

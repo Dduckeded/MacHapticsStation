@@ -46,11 +46,11 @@ struct WelcomePage: View {
     }
 
     private var controllerList: some View {
-        VStack(alignment: .leading, spacing: RowMetrics.spacing) {
+        VStack(alignment: .leading, spacing: 0) {
             Text("已添加的手柄")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 12 + RowMetrics.listInset)
 
             ScrollView {
                 LazyVStack(spacing: RowMetrics.spacing) {
@@ -68,9 +68,11 @@ struct WelcomePage: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(RowMetrics.listInset)
             }
         }
-        .frame(width: RowMetrics.listWidth)
+        // Widened by the inset so the rows themselves stay `listWidth` wide.
+        .frame(width: RowMetrics.listWidth + 2 * RowMetrics.listInset)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 }

@@ -19,7 +19,9 @@ struct ControllerPickerSheet: View {
         VStack(spacing: 0) {
             Text("添加手柄")
                 .font(.title2.bold())
-                .padding(.vertical, 16)
+                .padding(.top, 16)
+                // The list's own inset makes up the rest of the 16pt gap below the title.
+                .padding(.bottom, 16 - RowMetrics.listInset)
 
             if model.detectedControllers.isEmpty {
                 searching
@@ -66,7 +68,7 @@ struct ControllerPickerSheet: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.vertical, RowMetrics.listInset)
         }
     }
 
