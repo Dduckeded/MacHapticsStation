@@ -161,11 +161,28 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
                 if !options.contains(selection.wrappedValue) {
                     Text("未选择").tag(selection.wrappedValue)
                 }
-                ForEach(options, id: \.self) { Text($0).tag($0) }
+                ForEach(options, id: \.self) { Text(modeTitle($0)).tag($0) }
             }
             .labelsHidden()
             .frame(width: 220, alignment: .trailing)
         }
+    }
+
+    /// Engine mode ids look like "grip_dsp/hpss-balanced"; the contract carries no titles.
+    private func modeTitle(_ id: String) -> String {
+        let name = id.split(separator: "/").last.map(String.init) ?? id
+        let known = [
+            "hpss-balanced": "均衡",
+            "hpss-full-texture": "饱满质感",
+            "hpss-rounded": "圆润",
+            "hpss-sensitive": "灵敏",
+            "hpss-sharp": "锐利",
+            "hpss-punch": "冲击",
+            "hpss-vehicle": "载具",
+            "v1-x-grip-textured-pulse-v2": "纹理脉冲",
+            "v2-x-grip-wide-dynamic-v1.07": "宽动态",
+        ]
+        return known[name] ?? name
     }
 
     private func gainRow(_ value: Binding<Double>, label: String) -> some View {
