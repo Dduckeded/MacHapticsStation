@@ -6,14 +6,16 @@ private final class MainNavigation: ObservableObject {
 }
 
 /// The post-setup window: a 2x2 grid whose tiles slide to their detail pages.
-struct MainWindowView<XHaptics: XHapticsSettingsModel, Launcher: GameLaunching>: View {
+struct MainWindowView<
+    XHaptics: XHapticsSettingsModel, Launcher: GameLaunching, Analyzer: ProfileAnalyzing
+>: View {
     /// Saved and detected controllers (the model `ControllerPickerSheet` works with).
     let controllers: WizardModel
     let xhaptics: XHaptics
     let enhanced: EnhancedSettingsModel
     let launcher: Launcher
     /// Runs the enhanced engine's offline analysis; nil leaves the button disabled.
-    var onAnalyze: ((URL, EnhancedEnginePreferences) -> Void)?
+    var analyzer: Analyzer?
 
     @StateObject private var navigation = MainNavigation()
 
@@ -67,7 +69,7 @@ struct MainWindowView<XHaptics: XHapticsSettingsModel, Launcher: GameLaunching>:
         switch section {
         case .addController: AddControllerPage(model: controllers)
         case .flydigiSettings: FlydigiSettingsPage(model: xhaptics)
-        case .enhancedSettings: EnhancedSettingsPage(model: enhanced, onAnalyze: onAnalyze)
+        case .enhancedSettings: EnhancedSettingsPage(model: enhanced, analyzer: analyzer)
         case .launchGame: LaunchGamePage(launcher: launcher)
         }
     }

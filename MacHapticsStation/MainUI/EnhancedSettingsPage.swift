@@ -2,19 +2,39 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// State behind the 强化引擎 page. It outlives the page, so the chosen game
-/// and the preferences survive going back to the grid.
+/// How the last finished analysis ended.
+enum AnalysisOutcome {
+    case success(GameProfile)
+    case failure(String)
+}
+
+/// State behind the 强化引擎 page. It outlives the page, so the chosen game,
+/// the preferences and the analysis result survive going back to the grid.
+@MainActor
 final class EnhancedSettingsModel: ObservableObject {
     @Published var preferences: EnhancedEnginePreferences {
         didSet {
             if preferences != oldValue { savePreferences(preferences) }
         }
     }
-    @Published var gameURL: URL?
+    @Published var gameURL: URL? {
+        didSet {
+            // A result (and its 重试) belongs to the previously chosen game.
+            guard gameURL != oldValue else { return }
+            analysisOutcome = nil
+            analysisCancelled = false
+        }
+    }
+    @Published var analysisOutcome: AnalysisOutcome?
+    @Published private(set) var analysisRunning = false
+    @Published private(set) var analysisCancelled = false
+    @Published private(set) var cancelRequested = false
     @Published var keywordCategory: HapticCategory = .explosion
     @Published var newKeyword = ""
 
     private let savePreferences: (EnhancedEnginePreferences) -> Void
+    /// What 重试 runs again.
+    private var lastRequest: (gameURL: URL, preferences: EnhancedEnginePreferences)?
 
     /// With the default closures, preferences are only kept in memory.
     init(
@@ -51,6 +71,47 @@ final class EnhancedSettingsModel: ObservableObject {
 
     func restorePreset() {
         preferences = pristinePreset
+    }
+
+    // MARK: Analysis
+
+    func startAnalysis<Analyzer: ProfileAnalyzing>(with analyzer: Analyzer) {
+        guard let gameURL else { return }
+        run((gameURL, preferences), with: analyzer)
+    }
+
+    func retryAnalysis<Analyzer: ProfileAnalyzing>(with analyzer: Analyzer) {
+        guard let lastRequest else { return }
+        run(lastRequest, with: analyzer)
+    }
+
+    func cancelAnalysis<Analyzer: ProfileAnalyzing>(with analyzer: Analyzer) {
+        cancelRequested = true
+        analyzer.cancel()
+    }
+
+    private func run<Analyzer: ProfileAnalyzing>(
+        _ request: (gameURL: URL, preferences: EnhancedEnginePreferences),
+        with analyzer: Analyzer
+    ) {
+        guard !analysisRunning, !analyzer.isBuilding else { return }
+        lastRequest = request
+        analysisRunning = true
+        analysisOutcome = nil
+        analysisCancelled = false
+        cancelRequested = false
+        Task {
+            do {
+                let profile = try await analyzer.buildProfile(
+                    for: request.gameURL, preferences: request.preferences, displayName: nil)
+                analysisOutcome = .success(profile)
+            } catch is CancellationError {
+                analysisCancelled = true
+            } catch {
+                analysisOutcome = .failure(error.localizedDescription)
+            }
+            analysisRunning = false
+        }
     }
 
     // MARK: Keywords
@@ -98,17 +159,28 @@ private extension HapticCategory {
     }
 }
 
-/// 强化引擎设置: presets, unpack scheme, advanced options and offline analysis.
-struct EnhancedSettingsPage: View {
+/// 强化引擎: presets, unpack scheme, advanced options and offline analysis.
+struct EnhancedSettingsPage<Analyzer: ProfileAnalyzing>: View {
     @ObservedObject var model: EnhancedSettingsModel
-    var onAnalyze: ((URL, EnhancedEnginePreferences) -> Void)?
+    /// Runs the offline analysis; nil leaves the button disabled.
+    var analyzer: Analyzer?
+
+    private let analysisID = "analysis"
 
     var body: some View {
-        PageScroll {
-            basics
-            advanced
-            keywordEditor
-            analysis
+        ScrollViewReader { scroll in
+            PageScroll {
+                basics
+                advanced
+                keywordEditor
+                analysis {
+                    // The progress and result grow below the button; keep them in view.
+                    DispatchQueue.main.async {
+                        withAnimation { scroll.scrollTo(analysisID, anchor: .bottom) }
+                    }
+                }
+                .id(analysisID)
+            }
         }
     }
 
@@ -251,16 +323,12 @@ struct EnhancedSettingsPage: View {
 
     // MARK: - Analysis
 
-    private var analysisHint: String? {
-        if onAnalyze == nil { return "分析功能尚未接入" }
-        if model.gameURL == nil { return "请先选择要解包的游戏" }
-        return nil
-    }
-
-    private var analysis: some View {
+    private func analysis(reveal: @escaping () -> Void) -> some View {
         SettingsCard(title: "选择要解包的游戏") {
             HStack(spacing: 12) {
                 Button("选择游戏…", action: chooseGame)
+                    .disabled(model.analysisRunning)
+                    .help("选择要分析的游戏，分析进行中无法更换")
                 Text(model.gameURL?.path ?? "尚未选择")
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -268,15 +336,14 @@ struct EnhancedSettingsPage: View {
                     .help(model.gameURL?.path ?? "选择游戏的 .app 或安装文件夹")
             }
 
-            HStack(spacing: 12) {
-                Button("开始分析") {
-                    if let url = model.gameURL { onAnalyze?(url, model.preferences) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(analysisHint != nil)
-
-                if let analysisHint {
-                    Text(analysisHint)
+            if let analyzer {
+                AnalysisControls(model: model, analyzer: analyzer, reveal: reveal)
+            } else {
+                HStack(spacing: 12) {
+                    Button("开始分析") {}
+                        .buttonStyle(.borderedProminent)
+                        .disabled(true)
+                    Text("分析功能尚未接入")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -303,5 +370,112 @@ struct EnhancedSettingsPage: View {
         } else {
             panel.begin(completionHandler: finish)
         }
+    }
+}
+
+/// The start / cancel buttons, live progress and result of the analysis.
+/// A separate view so that it can observe the (optional) analyzer.
+private struct AnalysisControls<Analyzer: ProfileAnalyzing>: View {
+    @ObservedObject var model: EnhancedSettingsModel
+    @ObservedObject var analyzer: Analyzer
+    /// Scrolls the page so that new content is visible.
+    let reveal: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            buttons
+            if analyzer.isBuilding {
+                progress
+            } else if let outcome = model.analysisOutcome {
+                result(outcome)
+            }
+        }
+        .onChange(of: analyzer.isBuilding) { reveal() }
+        .onChange(of: model.analysisRunning) { reveal() }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 12) {
+            Button(analyzer.isBuilding ? "分析中…" : "开始分析") {
+                model.startAnalysis(with: analyzer)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(model.gameURL == nil || analyzer.isBuilding)
+            .help("按当前设置分析所选游戏的音频，生成强化引擎适配")
+
+            if analyzer.isBuilding {
+                Button("取消") { model.cancelAnalysis(with: analyzer) }
+                    .disabled(model.cancelRequested)
+                    .help("停止本次分析")
+            } else if model.gameURL == nil {
+                caption("请先选择要解包的游戏")
+            } else if model.analysisCancelled {
+                caption("分析已取消")
+            }
+        }
+    }
+
+    private var progress: some View {
+        let fraction = min(1, max(0, analyzer.progress))
+        return VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .accessibilityLabel("分析进度")
+            HStack(spacing: 8) {
+                caption(model.cancelRequested ? "正在取消…" : analyzer.statusText)
+                Spacer(minLength: 0)
+                caption("\(Int(fraction * 100))%")
+                    .monospacedDigit()
+            }
+        }
+        .help("分析在后台进行，返回主界面不会中断")
+    }
+
+    @ViewBuilder
+    private func result(_ outcome: AnalysisOutcome) -> some View {
+        switch outcome {
+        case .success(let profile):
+            resultCard(icon: "checkmark.circle.fill", color: .green, title: "适配完成") {
+                Text(profile.gameName)
+                caption("在“启动游戏”页点击“扫描游戏”，该游戏会显示“强化引擎 ✓”")
+            }
+        case .failure(let message):
+            resultCard(icon: "exclamationmark.triangle.fill", color: .red, title: "分析失败") {
+                caption(message)
+                    .textSelection(.enabled)
+                Button("重试") { model.retryAnalysis(with: analyzer) }
+                    .controlSize(.small)
+                    .help("对同一游戏用相同设置重新分析")
+            }
+        }
+    }
+
+    private func resultCard<Content: View>(
+        icon: String, color: Color, title: String, @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.headline)
+                content()
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: RowMetrics.cornerRadius, style: .continuous)
+                .fill(color.opacity(0.1))
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

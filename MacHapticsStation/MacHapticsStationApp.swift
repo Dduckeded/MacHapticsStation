@@ -60,11 +60,6 @@ struct MacHapticsStationApp: App {
         // BACKEND WIRING POINT — 强化引擎 offline analysis via
         // Core/EnhancedEngine/ProfileBuildService.
         let profileService = ProfileBuildService()
-        let onAnalyze: (URL, EnhancedEnginePreferences) -> Void = { gameURL, preferences in
-            Task { @MainActor in
-                try? await profileService.buildProfile(for: gameURL, preferences: preferences)
-            }
-        }
 
         let launcher = GameLauncherModel()
 
@@ -73,7 +68,7 @@ struct MacHapticsStationApp: App {
             xhaptics: xhaptics,
             enhanced: enhanced,
             launcher: launcher,
-            onAnalyze: onAnalyze
+            analyzer: profileService
         ))
     }
 }

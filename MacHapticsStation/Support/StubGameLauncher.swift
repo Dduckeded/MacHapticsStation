@@ -40,13 +40,13 @@ final class StubGameLauncher: @preconcurrency GameLaunching {
             id: "stub.shooter", name: "Star Shooter",
             bundleURL: URL(fileURLWithPath: "/Applications/Star Shooter.app"),
             flydigiSupportNote: "✓ 已连接飞智手柄",
-            enhancedSupportNote: "✗ 尚未适配，点击左侧强化引擎设置生成"
+            enhancedSupportNote: "✗ 尚未适配，点击左下角强化引擎生成"
         ),
         GameEntry(
             id: "stub.platformer", name: "像素冒险",
             bundleURL: URL(fileURLWithPath: "/Applications/Pixel Adventure.app"),
             flydigiSupportNote: "✗ 未检测到飞智手柄",
-            enhancedSupportNote: "✗ 尚未适配，点击左侧强化引擎设置生成"
+            enhancedSupportNote: "✗ 尚未适配，点击左下角强化引擎生成"
         ),
     ]
 
