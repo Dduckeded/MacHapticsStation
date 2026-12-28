@@ -45,16 +45,26 @@ struct MacHapticsStationApp: App {
         // (use `StubDetector()` to test the UI without hardware).
         let controllers = WizardModel(detector: ControllerDetector(), store: ControllerStore())
 
-        // BACKEND WIRING POINT — 飞智 engine settings: replace with the
-        // Core/XHapticsSettings/ implementation.
-        let xhaptics = StubXHapticsSettingsModel()
+        // BACKEND WIRING POINT — 飞智 engine settings: real implementation
+        // from Core/XHapticsSettings/.
+        let xhaptics = XHapticsSettingsModelImpl()
 
-        // BACKEND WIRING POINT — 强化引擎 preferences: pass `loadPreferences:` and
-        // `savePreferences:` to persist them (in-memory until then).
-        let enhanced = EnhancedSettingsModel()
+        // BACKEND WIRING POINT — 强化引擎 preferences: persisted via
+        // Core/EnhancedEngine/EnhancedEngineStore.
+        let enhancedStore = EnhancedEngineStore()
+        let enhanced = EnhancedSettingsModel(
+            loadPreferences: { enhancedStore.load() },
+            savePreferences: { enhancedStore.save($0) }
+        )
 
-        // BACKEND WIRING POINT — 强化引擎 offline analysis. Nil disables "开始分析".
-        let onAnalyze: ((URL, EnhancedEnginePreferences) -> Void)? = nil
+        // BACKEND WIRING POINT — 强化引擎 offline analysis via
+        // Core/EnhancedEngine/ProfileBuildService.
+        let profileService = ProfileBuildService()
+        let onAnalyze: (URL, EnhancedEnginePreferences) -> Void = { gameURL, preferences in
+            Task { @MainActor in
+                try? await profileService.buildProfile(for: gameURL, preferences: preferences)
+            }
+        }
 
         let launcher = GameLauncherModel()
 
