@@ -1,0 +1,192 @@
+import Foundation
+
+// MARK: - Main UI sections
+//
+// The post-setup main window is a 2x2 grid. Each tile slides to its own
+// detail page (same slide-left transition language as the wizard).
+
+enum MainSection: String, CaseIterable, Identifiable {
+    case addController       // 左上：添加手柄
+    case flydigiSettings     // 右上：飞智震动引擎设置
+    case enhancedSettings    // 左下：强化引擎设置
+    case launchGame          // 右下：启动游戏
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .addController: return "添加手柄"
+        case .flydigiSettings: return "飞智震动引擎设置"
+        case .enhancedSettings: return "强化引擎设置"
+        case .launchGame: return "启动游戏"
+        }
+    }
+
+    var iconSystemName: String {
+        switch self {
+        case .addController: return "plus.circle.fill"
+        case .flydigiSettings: return "waveform"
+        case .enhancedSettings: return "bolt.fill"
+        case .launchGame: return "play.circle.fill"
+        }
+    }
+}
+
+// MARK: - X-Haptics engine settings (Flydigi)
+//
+// Subset of FlydigiLoopback's StationModel surface, for the settings page.
+// The real implementation (Core/XHapticsSettings/) ports the engine client,
+// presets and config sync from FlydigiLoopback.
+
+/// Editable X-Haptics engine configuration shown in the settings page.
+struct XHapticsDraft: Codable, Equatable {
+    /// Realtime audio haptics master switch.
+    var enabled: Bool
+    /// Grip DSP mode id (from engine profiles).
+    var gripMode: String
+    /// Grip intensity 0...1.
+    var gripGain: Double
+    /// Trigger DSP mode id.
+    var triggerMode: String
+    /// Trigger intensity 0...1.
+    var triggerGain: Double
+    /// Duck background audio on strong haptics.
+    var voiceSuppression: Bool
+    var autoSleep: Bool
+
+    static let neutral = XHapticsDraft(
+        enabled: true, gripMode: "", gripGain: 0.5,
+        triggerMode: "", triggerGain: 0.5,
+        voiceSuppression: false, autoSleep: true
+    )
+}
+
+/// A selectable engine preset (official built-in or user-saved).
+struct PresetItem: Identifiable, Codable, Equatable {
+    let id: String
+    let name: String
+    let builtin: Bool
+}
+
+/// View-model contract for the Flydigi engine settings page.
+protocol XHapticsSettingsModel: ObservableObject {
+    var engineOnline: Bool { get }
+    var statusText: String { get }
+    var busy: Bool { get }
+    var presets: [PresetItem] { get }
+    var selectedPresetID: String { get set }
+    var draft: XHapticsDraft { get set }
+    var gripModeOptions: [String] { get }
+    var triggerModeOptions: [String] { get }
+
+    func refresh() async
+    func startEngine() async
+    func stopEngine() async
+    func saveCustomPreset(named: String)
+    func deleteSelectedPreset()
+}
+
+// MARK: - Enhanced engine (强化引擎) preferences
+
+/// How deeply the offline analyzer digs into a game.
+enum UnpackScheme: String, Codable, CaseIterable, Identifiable {
+    case middlewareBanks   // only Wwise/FMOD banks
+    case looseAudio        // only loose audio files
+    case everything        // banks + loose + deep scan
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .middlewareBanks: return "仅中间件音效库（Wwise / FMOD）"
+        case .looseAudio: return "仅散装音频文件"
+        case .everything: return "全面扫描（音效库 + 散装 + 深度扫描）"
+        }
+    }
+}
+
+/// User-tunable options for the enhanced engine, persisted locally.
+struct EnhancedEnginePreferences: Codable, Equatable {
+    var presetName: String
+    var unpackScheme: UnpackScheme
+    /// Train acoustic prototypes from decodable audio (slower, better).
+    var trainAcousticPrototypes: Bool
+    /// Cap prototypes stored per category.
+    var maxPrototypesPerCategory: Int
+    /// Classify ambient sounds at all (they barely rumble).
+    var includeAmbient: Bool
+    /// Auto-detect the game process at runtime; otherwise capture default output.
+    var autoDetectGameProcess: Bool
+    /// Extra user keywords per category (merged over defaults).
+    var customKeywords: [String: [String]]
+
+    static let balanced = EnhancedEnginePreferences(
+        presetName: "balanced", unpackScheme: .everything,
+        trainAcousticPrototypes: true, maxPrototypesPerCategory: 200,
+        includeAmbient: true, autoDetectGameProcess: true, customKeywords: [:]
+    )
+    static let aggressive = EnhancedEnginePreferences(
+        presetName: "aggressive", unpackScheme: .everything,
+        trainAcousticPrototypes: true, maxPrototypesPerCategory: 400,
+        includeAmbient: false, autoDetectGameProcess: true, customKeywords: [:]
+    )
+    static let precise = EnhancedEnginePreferences(
+        presetName: "precise", unpackScheme: .middlewareBanks,
+        trainAcousticPrototypes: true, maxPrototypesPerCategory: 120,
+        includeAmbient: false, autoDetectGameProcess: true, customKeywords: [:]
+    )
+    static let fast = EnhancedEnginePreferences(
+        presetName: "fast", unpackScheme: .looseAudio,
+        trainAcousticPrototypes: false, maxPrototypesPerCategory: 60,
+        includeAmbient: false, autoDetectGameProcess: false, customKeywords: [:]
+    )
+
+    static let presetNames: [(name: String, title: String)] = [
+        ("balanced", "均衡"), ("aggressive", "激进"), ("precise", "精准"), ("fast", "快速")
+    ]
+}
+
+// MARK: - Game launcher
+//
+// Implemented on top of the ported OpenJoystickDriver (latest upstream,
+// MIT OR Apache-2.0) in Core/GameLauncher/.
+
+/// A launchable game with per-engine support hints for the UI.
+struct GameEntry: Identifiable, Hashable {
+    var id: String
+    var name: String
+    var bundleURL: URL
+    /// "✓ 已连接飞智手柄" / "✗ 未检测到飞智手柄" style notes; nil = unknown.
+    var flydigiSupportNote: String?
+    /// "✓ 已生成强化引擎适配" / "✗ 尚未适配，点击左侧强化引擎设置生成" style notes.
+    var enhancedSupportNote: String?
+}
+
+/// View-model contract for the launch-game page.
+protocol GameLaunching: ObservableObject {
+    var games: [GameEntry] { get }
+    var scanning: Bool { get }
+    var launchingGameID: String? { get }
+    var statusText: String { get }
+
+    func scanGames() async
+    func launch(_ game: GameEntry) async
+    /// OJD-style options surface (populated as the port lands).
+    var optionGroups: [LauncherOptionGroup] { get }
+    func setOption(_ key: String, value: String) async
+}
+
+/// A group of OJD-derived launcher options shown in the UI.
+struct LauncherOptionGroup: Identifiable, Hashable {
+    var id: String
+    var title: String
+    var options: [LauncherOption]
+}
+
+struct LauncherOption: Identifiable, Hashable {
+    var id: String
+    var title: String
+    var tooltip: String
+    var choices: [String]
+    var selected: String
+}

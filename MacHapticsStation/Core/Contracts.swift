@@ -66,7 +66,7 @@ enum EngineChoice: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .xhaptics: return "使用飞智 X-Haptics 引擎"
-        case .adaptive: return "使用自研自适应算法引擎"
+        case .adaptive: return "使用强化引擎"
         }
     }
 
