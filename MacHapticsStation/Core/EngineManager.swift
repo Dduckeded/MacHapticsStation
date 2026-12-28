@@ -57,9 +57,11 @@ final class EngineManager: ObservableObject {
     /// Returns the installer closure consumed by WizardModel.engineInstaller.
     /// Installs each selected engine sequentially, reporting aggregate
     /// progress across all engines, then marks setup complete.
+    /// NOTE: captures self strongly on purpose — the EngineManager must stay
+    /// alive for the whole install (the closure is retained by the wizard).
     func makeInstaller() -> (Set<EngineChoice>, @escaping (InstallPhase) -> Void) -> Void {
-        { [weak self] choices, onPhase in
-            guard let self, !choices.isEmpty else {
+        { choices, onPhase in
+            guard !choices.isEmpty else {
                 onPhase(.failed("未选择任何引擎"))
                 return
             }
