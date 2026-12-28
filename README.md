@@ -25,10 +25,17 @@ zsh build.sh
 ```
 
 构建产物为 `/Applications/Mac Haptics Station.app`。
+构建使用 Apple clang，并需要 LLD（`brew install lld`）来链接 Windows XInput DLL。
+终端用户不需要安装这些构建工具。
 
 ## 关于引擎
 
-- **飞智 X-Haptics 引擎**：依赖本机已安装的 **FlydigiLoopback** 飞智驱动。飞智官方引擎不可再分发，需自行下载并通过 FlydigiLoopback 安装器安装；本仓库不包含任何飞智二进制文件。
+- **飞智 X-Haptics 引擎**：首次使用向导自动下载 Wine 和飞智 CDN 的官方安装程序，
+  安装到 `~/Library/Application Support/MacHapticsStation/Engine/`。如果官方安装窗口
+  出现，请按其中的提示继续。无需现有
+  FlydigiLoopback 安装，也不读取或修改它；应用不包含 Wine 或飞智官方二进制文件。
+  两套安装可以同时存在，但同一时间只有一套能使用本地端口 `18757`。
+  桥接模块的构建和驱动说明见 [NativeBridge](NativeBridge/README.md)。
 - **自研自适应引擎**：目前为占位实现，正在开发中。
 
 ## 许可证

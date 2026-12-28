@@ -10,8 +10,14 @@ final class AppSettingsStore {
 
     func load() -> AppSettings {
         guard let data = try? Data(contentsOf: Self.file),
-              let settings = try? JSONDecoder().decode(AppSettings.self, from: data) else {
+              var settings = try? JSONDecoder().decode(AppSettings.self, from: data) else {
             return AppSettings()
+        }
+        // Earlier versions marked setup complete against a different Wine install.
+        // Reoffer the installer without importing that prefix or altering saved data.
+        if settings.setupCompleted, settings.installedEngines.contains(.xhaptics),
+           !XHapticsInstallConfig.current.isComplete {
+            settings.setupCompleted = false
         }
         return settings
     }
@@ -39,8 +45,7 @@ final class EngineManager: ObservableObject {
         self.settings = settingsStore.load()
     }
 
-    /// Engine instances by choice. Created lazily; the X-Haptics engine
-    /// reuses the FlydigiLoopback installation.
+    /// Engine instances by choice, created lazily.
     private lazy var engines: [EngineChoice: HapticEngine] = [
         .xhaptics: XHapticsEngine(),
         .adaptive: AdaptiveEngine(),

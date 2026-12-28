@@ -1,11 +1,10 @@
+import Darwin
 import Foundation
 
 // MARK: - X-Haptics engine (Flydigi official engine via Wine)
 //
 // Adapted from FlydigiLoopback/MacSpaceStation/EngineClient.swift.
-// Reuses the same Wine prefix, bridge binary and HTTP API contract,
-// so an installation produced by the FlydigiLoopback installer works
-// with Mac Haptics Station unchanged.
+// Uses the same HTTP API contract with an independently installed Wine prefix.
 
 enum EngineError: LocalizedError {
     case offline
@@ -34,6 +33,7 @@ final class XHapticsClient {
     }()
 
     func connect(timeout: TimeInterval = 2.5) async throws {
+        try await Task.detached { try XHapticsLauncher.requireOwnListener() }.value
         var req = URLRequest(url: Self.base.appending(path: "/api/engine/version"))
         req.timeoutInterval = timeout
         req.setValue("space-station-web", forHTTPHeaderField: "X-Client-Name")
@@ -93,301 +93,182 @@ final class XHapticsClient {
 // MARK: - Install locations
 
 struct XHapticsInstallConfig {
-    var support: URL
-    var wineRoot: URL
-    var prefix: URL
-    var bridge: URL
+    let support: URL
+    var wineRoot: URL { support.appending(path: "Wine") }
+    var prefix: URL { support.appending(path: "prefix") }
+    var bridge: URL { support.appending(path: "xinput-bridge") }
+    var lockFile: URL { support.appending(path: "engine.lock") }
+    var installMarker: URL { support.appending(path: "installed") }
+    var wineBinary: URL { wineRoot.appending(path: "bin/wine") }
+    var wineServer: URL { wineRoot.appending(path: "bin/wineserver") }
+    var audioModule: URL { wineRoot.appending(path: "lib/wine/x86_64-unix/winecoreaudio.so") }
+    var audioOriginal: URL { audioModule.deletingLastPathComponent().appending(path: "coreaudio-original.so") }
+    var engineDir: URL { prefix.appending(path: "drive_c/Program Files/Flydigi/Engine") }
+    var engineExecutable: URL { engineDir.appending(path: "xHaptics Engine.exe") }
+    var xinputDLL: URL { engineDir.appending(path: "xinput1_4.dll") }
 
-    /// True when every referenced path exists on disk.
-    var isComplete: Bool {
-        FileManager.default.fileExists(atPath: support.path)
-            && FileManager.default.fileExists(atPath: wineRoot.path)
-            && FileManager.default.fileExists(atPath: prefix.path)
-            && FileManager.default.fileExists(atPath: bridge.path)
+    var hasLocalPaths: Bool {
+        // Resolve the system's Application Support location, but do not follow
+        // symlinks placed at the app's Engine or MacHapticsStation directories.
+        let parent = support.deletingLastPathComponent()
+        let expected = parent.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appending(path: parent.lastPathComponent).appending(path: support.lastPathComponent).path
+        guard support.resolvingSymlinksInPath().path == expected else { return false }
+        return [wineRoot, wineBinary, wineServer, prefix, bridge, engineDir, engineExecutable,
+                xinputDLL, audioModule, audioOriginal, installMarker,
+                support.appending(path: "install.log"), support.appending(path: ".install-work"),
+                support.appending(path: "loopback.log"), support.appending(path: "xinput-bridge.log")].allSatisfy {
+            $0.resolvingSymlinksInPath().path.hasPrefix(expected + "/")
+        }
     }
 
-    /// Reads the config written by the FlydigiLoopback installer
-    /// (~/Library/Application Support/FlydigiMac/config.json), falling back
-    /// to the repo layout on this machine.
+    var hasRequiredFiles: Bool {
+        let files = FileManager.default
+        return WineFetcher.isUsable(wineRoot)
+            && files.isExecutableFile(atPath: bridge.path)
+            && [engineExecutable, xinputDLL, audioOriginal].allSatisfy { files.isReadableFile(atPath: $0.path) }
+    }
+
+    var isComplete: Bool {
+        hasLocalPaths && FileManager.default.fileExists(atPath: installMarker.path) && hasRequiredFiles
+    }
+
     static var current: XHapticsInstallConfig {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let fallbackSupport = home.appending(path: "Documents/FlydigiLoopback")
-        let fallback = XHapticsInstallConfig(
-            support: fallbackSupport,
-            wineRoot: fallbackSupport.appending(path: "Wine"),
-            prefix: home.appending(path: "Library/Containers/com.franke.Whisky/Bottles/B910514B-BA1F-43EA-8758-2B73F4394EFA"),
-            bridge: fallbackSupport.appending(path: "xinput-bridge")
-        )
-        let file = home.appending(path: "Library/Application Support/FlydigiMac/config.json")
-        guard let data = try? Data(contentsOf: file),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-              let support = obj["support"], let wine = obj["wineRoot"],
-              let prefix = obj["prefix"], let bridge = obj["bridge"] else { return fallback }
-        return XHapticsInstallConfig(
-            support: URL(fileURLWithPath: support),
-            wineRoot: URL(fileURLWithPath: wine),
-            prefix: URL(fileURLWithPath: prefix),
-            bridge: URL(fileURLWithPath: bridge)
-        )
+        XHapticsInstallConfig(support: FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support/MacHapticsStation/Engine"))
+    }
+
+    // Legacy fallback location for explicit migration tooling only. The app never
+    // loads it, including when the station-specific install is missing.
+    static var legacyFallbackConfigFile: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support/FlydigiMac/config.json")
+    }
+
+    var wineEnvironment: [String: String] {
+        var env = ProcessInfo.processInfo.environment.filter {
+            !$0.key.hasPrefix("WINE") && !$0.key.hasPrefix("DYLD_") && $0.key != "CX_ROOT"
+        }
+        env["WINEPREFIX"] = prefix.path
+        env["PATH"] = wineRoot.appending(path: "bin").path + ":/usr/bin:/bin:/usr/sbin:/sbin"
+        env["DYLD_FALLBACK_LIBRARY_PATH"] = wineRoot.appending(path: "lib").path
+        env["WINEMSYNC"] = "1"
+        env["WINEDEBUG"] = "-all"
+        return env
     }
 }
 
-// MARK: - Process management (copied from FlydigiLoopback DriverLauncher)
+// MARK: - Process management
 
 enum XHapticsLauncher {
-    static var root: URL { XHapticsInstallConfig.current.support }
-    static var prefix: URL { XHapticsInstallConfig.current.prefix }
-    static var wineRoot: URL { XHapticsInstallConfig.current.wineRoot }
-    static var bridgeBinary: URL { XHapticsInstallConfig.current.bridge }
+    private static let config = XHapticsInstallConfig.current
+    private static let inspector = EngineProcessInspector(config: config)
+    static let foreignInstanceMessage = "端口 18757 已被其他进程占用（可能是另一个飞智引擎实例），请先停止它"
 
-    static func engineRunning() -> Bool {
-        for line in processList().split(separator: "\n") {
-            let text = String(line)
-            if text.contains("xHaptics Engine.exe") && !text.contains("/bin/wine ") && !text.contains("/wine64 ") {
-                return true
-            }
-        }
-        return false
-    }
-
-    static func bridgeRunning() -> Bool {
-        processList().contains(bridgeBinary.path)
-    }
-
-    static func serverRunning() -> Bool {
-        for line in processList().split(separator: "\n") {
-            let text = String(line)
-            if text.contains(wineRoot.path) && text.contains("wineserver") {
-                return true
-            }
-        }
-        return false
-    }
-
-    static func prefixSessionRunning() -> Bool {
-        !prefixProcessIDs(includeServer: true).isEmpty
-    }
+    static func engineRunning() -> Bool { !inspector.enginePIDs().isEmpty }
 
     static func warmServer() {
-        if serverRunning() { return }
-        let server = wineRoot.appending(path: "bin/wineserver").path
-        let command = """
-        export WINEPREFIX=\(quote(prefix.path))
-        export PATH=\(quote(wineRoot.appending(path: "bin").path)):$PATH
-        export DYLD_FALLBACK_LIBRARY_PATH=\(quote(wineRoot.appending(path: "lib").path))
-        export WINEMSYNC=1
-        export WINEDEBUG=-all
-        \(quote(server)) -p >/dev/null 2>&1 || true
-        """
-        try? spawn(command)
+        guard config.isComplete, let lock = try? EngineFileLock(config.lockFile) else { return }
+        defer { lock.unlock() }
+        guard inspector.portState() != .foreign else { return }
+        _ = try? EngineTool.run(config.wineServer.path, ["-p"], environment: config.wineEnvironment, cwd: config.support)
     }
 
     static func start() throws {
-        let launchLock = acquireLaunchLock()
-        defer { releaseLaunchLock(launchLock) }
-        let bridge = bridgeBinary
-        let state = prefix.appending(path: "drive_c/flydigi-xinput.bin")
-        if bridgeRunning() && !bridgeStateFresh(state) {
-            stopBridge()
-        }
-        if !bridgeRunning() {
-            try spawn("nohup \(quote(bridge.path)) \(quote(state.path)) >> \(quote(root.appending(path: "xinput-bridge.log").path)) 2>&1 &")
+        try refuseForeignListener()
+        guard config.isComplete else { throw EngineError.message("本站尚未安装飞智 X-Haptics 引擎") }
+        let lock = try EngineFileLock(config.lockFile)
+        defer { lock.unlock() }
+        try refuseForeignListener()
+        let state = config.prefix.appending(path: "drive_c/flydigi-xinput.bin")
+        let bridges = inspector.bridgePIDs()
+        if bridges.isEmpty || !bridgeStateFresh(state) {
+            for pid in bridges { kill(pid, SIGTERM) }
+            try spawn(config.bridge, [state.path], log: "xinput-bridge.log", env: config.wineEnvironment)
         }
         if engineRunning() { return }
-        warmServer()
-        let wine = wineRoot.appending(path: "bin/wine").path
-        let log = root.appending(path: "loopback.log").path
-        let command = """
-        export WINEPREFIX=\(quote(prefix.path))
-        export PATH=\(quote(wineRoot.appending(path: "bin").path)):$PATH
-        export DYLD_FALLBACK_LIBRARY_PATH=\(quote(wineRoot.appending(path: "lib").path))
-        export WINEMSYNC=1
-        export WINEDLLOVERRIDES='winemenubuilder.exe=d;winebrowser.exe=d;xinput1_4=n;xinput1_3=n;xinput9_1_0=n;d3d11=b;dxgi=b'
-        export WINEDEBUG=-all
-        cd \(quote(root.path))
-        nohup \(quote(wine)) 'C:\\Program Files\\Flydigi\\Engine\\xHaptics Engine.exe' >> \(quote(log)) 2>&1 &
-        """
-        try spawn(command)
+        var env = config.wineEnvironment
+        env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;winebrowser.exe=d;xinput1_4=n;xinput1_3=n;xinput9_1_0=n;d3d11=b;dxgi=b"
+        try spawn(config.wineBinary, [#"C:\Program Files\Flydigi\Engine\xHaptics Engine.exe"#],
+                  log: "loopback.log", env: env)
     }
 
-    private static func acquireLaunchLock() -> Int32? {
-        let path = root.appending(path: "engine-launch.lock").path
-        FileManager.default.createFile(atPath: path, contents: nil)
-        let fd = open(path, O_RDWR)
-        guard fd >= 0 else { return nil }
-        let deadline = Date().addingTimeInterval(10)
-        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            if Date() >= deadline {
-                close(fd)
-                return nil
-            }
-            Thread.sleep(forTimeInterval: 0.05)
+    static func refuseForeignListener() throws {
+        if inspector.portState() == .foreign { throw EngineError.message(foreignInstanceMessage) }
+    }
+
+    static func requireOwnListener() throws {
+        switch inspector.portState() {
+        case .available: throw EngineError.offline
+        case .foreign: throw EngineError.message(foreignInstanceMessage)
+        case .own: break
         }
-        return fd
-    }
-
-    private static func releaseLaunchLock(_ fd: Int32?) {
-        guard let fd, fd >= 0 else { return }
-        _ = flock(fd, LOCK_UN)
-        close(fd)
     }
 
     private static func quote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    private static func spawn(_ command: String) throws {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        task.arguments = ["-c", command]
-        try task.run()
-        task.waitUntilExit()
-        if task.terminationStatus != 0 {
-            throw EngineError.message("启动命令失败")
-        }
+    private static func spawn(_ binary: URL, _ args: [String], log: String, env: [String: String]) throws {
+        let command = ([binary.path] + args).map(quote).joined(separator: " ")
+        let output = quote(config.support.appending(path: log).path)
+        let status = try EngineTool.run("/bin/zsh", ["-fc", "/usr/bin/nohup \(command) </dev/null >> \(output) 2>&1 &!"],
+                                        environment: env, cwd: config.support)
+        if status != 0 { throw EngineError.message("启动命令失败，请查看 \(log)") }
     }
 
     static func stop(killServer: Bool = false) {
-        signalPrefix(SIGTERM, includeServer: killServer)
-        Thread.sleep(forTimeInterval: 0.4)
-        let stillUp = killServer
-            ? (engineRunning() || bridgeRunning() || prefixSessionRunning())
-            : (engineRunning() || bridgeRunning())
-        if stillUp { signalPrefix(SIGKILL, includeServer: killServer) }
-    }
-
-    private static func signalPrefix(_ signal: Int32, includeServer: Bool) {
-        for pid in prefixProcessIDs(includeServer: includeServer) { kill(pid, signal) }
-    }
-
-    private static func prefixProcessIDs(includeServer: Bool) -> [Int32] {
-        var ids: [Int32] = []
-        let prefixPath = prefix.path
-        for line in processList().split(separator: "\n") {
-            let text = String(line).trimmingCharacters(in: .whitespaces)
-            guard let pid = text.split(separator: " ", maxSplits: 1).first.flatMap({ Int32($0) }) else { continue }
-            let command = text.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
-            let isEngineOrBridge = command.contains("xHaptics Engine.exe")
-                || command.contains(bridgeBinary.path)
-            if isEngineOrBridge {
-                ids.append(pid)
-                continue
-            }
-            if includeServer {
-                let isServer = command.contains(wineRoot.path) && command.contains("wineserver")
-                if isServer || (command.contains(".exe") && workingDirectory(of: pid)?.hasPrefix(prefixPath) == true) {
-                    ids.append(pid)
-                }
-            }
+        guard config.isComplete, let lock = try? EngineFileLock(config.lockFile) else { return }
+        defer { lock.unlock() }
+        let initial = inspector.enginePIDs().union(inspector.bridgePIDs())
+        for pid in initial { kill(pid, SIGTERM) }
+        if killServer {
+            // Wine selects its server by prefix, not by global process name.
+            _ = try? EngineTool.run(config.wineServer.path, ["-k"], environment: config.wineEnvironment, cwd: config.support)
         }
-        return ids
+        guard !initial.isEmpty else { return }
+        Thread.sleep(forTimeInterval: 0.4)
+        for pid in initial.intersection(inspector.enginePIDs().union(inspector.bridgePIDs())) { kill(pid, SIGKILL) }
     }
 
     private static func bridgeStateFresh(_ state: URL) -> Bool {
         guard let data = try? Data(contentsOf: state), data.count >= 30 else { return false }
-        let updated = data.subdata(in: 22..<30).withUnsafeBytes { $0.load(as: UInt64.self) }
+        let updated = data.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(fromByteOffset: 22, as: UInt64.self)) }
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         return now >= updated && now - updated < 2000
     }
 
-    private static func stopBridge() {
-        for line in processList().split(separator: "\n") {
-            let text = String(line)
-            guard text.contains(bridgeBinary.path) else { continue }
-            if let pid = text.split(separator: " ", maxSplits: 1).first.flatMap({ Int32($0) }) {
-                kill(pid, SIGTERM)
-            }
-        }
-        Thread.sleep(forTimeInterval: 0.2)
-    }
-
-    private static func workingDirectory(of pid: Int32) -> String? {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        task.arguments = ["-a", "-p", String(pid), "-d", "cwd", "-Fn"]
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
-        try? task.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
-        let text = String(data: data, encoding: .utf8) ?? ""
-        return text.split(separator: "\n").first(where: { $0.hasPrefix("n") }).map { String($0.dropFirst()) }
-    }
-
-    private static func processList() -> String {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/bin/ps")
-        task.arguments = ["-axo", "pid=,command="]
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        try? task.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
-        return String(data: data, encoding: .utf8) ?? ""
-    }
 }
 
 // MARK: - HapticEngine conformance
 
-/// The Flydigii X-Haptics engine option. Requires an existing
-/// FlydigiLoopback installation (Wine + official engine + bridge).
+/// Flydigi X-Haptics running in the station's independent Wine environment.
 final class XHapticsEngine: HapticEngine {
     let choice: EngineChoice = .xhaptics
     private let client = XHapticsClient()
 
-    var isInstalled: Bool {
-        // Installed means: the FlydigiLoopback installer output exists and
-        // the engine binary is present in the Wine prefix.
-        let config = XHapticsInstallConfig.current
-        guard config.isComplete else { return false }
-        let engine = config.prefix.appending(path: "drive_c/Program Files/Flydigi/Engine/xHaptics Engine.exe")
-        return FileManager.default.fileExists(atPath: engine.path)
-    }
+    var isInstalled: Bool { XHapticsInstallConfig.current.isComplete }
 
     var isRunning: Bool { XHapticsLauncher.engineRunning() }
 
     func install(onProgress: @escaping (Double, String) -> Void) async throws {
-        // Phase 1: validate the existing FlydigiLoopback installation.
-        // (Bundling the full Wine installer flow is a later milestone; for
-        // now we reuse whatever the FlydigiLoopback installer produced.)
-        onProgress(0.1, "正在检查飞智驱动安装")
-        let config = XHapticsInstallConfig.current
-        guard config.isComplete else {
-            throw EngineError.message("未找到飞智驱动安装，请先运行飞智驱动安装程序（FlydigiLoopback Installer）")
-        }
-        let engine = config.prefix.appending(path: "drive_c/Program Files/Flydigi/Engine/xHaptics Engine.exe")
-        guard FileManager.default.fileExists(atPath: engine.path) else {
-            throw EngineError.message("Wine 环境中未找到 xHaptics Engine.exe，请先安装飞智官方引擎")
-        }
-
-        // Phase 2: warm the Wine server (never overlaps engine start).
-        onProgress(0.35, "正在启动 Wine 服务")
-        await Task.detached { XHapticsLauncher.warmServer() }.value
-        try await Task.sleep(nanoseconds: 500_000_000)
-
-        // Phase 3: launch bridge + engine.
-        onProgress(0.6, "正在启动飞智引擎")
-        try await Task.detached { try XHapticsLauncher.start() }.value
-
-        // Phase 4: wait for the HTTP API to answer.
-        onProgress(0.8, "正在等待引擎响应")
-        let deadline = Date().addingTimeInterval(60)
-        while Date() < deadline {
-            do {
-                try await client.connect(timeout: 1.5)
-                onProgress(1.0, "飞智 X-Haptics 引擎已就绪")
-                return
-            } catch {
-                try await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-        }
-        throw EngineError.message("引擎启动超时，请查看 loopback.log")
+        try await EngineInstaller().install(onProgress: onProgress)
     }
 
     func start() async throws {
         try await Task.detached { try XHapticsLauncher.start() }.value
-        try await client.connect()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            do {
+                try await client.connect(timeout: 1.5)
+                return
+            } catch EngineError.message(let text) where text == XHapticsLauncher.foreignInstanceMessage {
+                throw EngineError.message(text)
+            } catch { }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        throw EngineError.message("引擎启动超时，请查看 loopback.log")
     }
 
     func stop() {

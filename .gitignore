@@ -4,3 +4,10 @@ dist/
 .DS_Store
 /build/
 *.app
+/NativeBridge/*.dll
+/NativeBridge/*.lib
+/NativeBridge/*.obj
+/NativeBridge/*.so
+/NativeBridge/xinput-bridge
+Flydigi-Engine-*-setup.exe
+wine-staging-*-macos-x64.tar.xz

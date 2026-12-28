@@ -4,9 +4,14 @@
 set -eu
 cd "${0:A:h}"
 
-app="/Applications/Mac Haptics Station.app"
-rm -rf "$app"
+destination="${MAC_HAPTICS_APP_PATH:-/Applications/Mac Haptics Station.app}"
+[[ "$destination" == /*.app ]] || { print -u2 "MAC_HAPTICS_APP_PATH must be an absolute .app path"; exit 1; }
+# Build and sign before replacing the previous app.
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Mac Haptics Station.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+/bin/zsh NativeBridge/build-payload.sh "$app/Contents/Resources/XHaptics"
 cp MacHapticsStation/Info.plist "$app/Contents/Info.plist"
 cp Vendor/OJD/LICENSE-MIT "$app/Contents/Resources/OpenJoystickDriver-LICENSE-MIT.txt"
 
@@ -30,4 +35,7 @@ swiftc -parse-as-library -O \
   -o "$app/Contents/MacOS/MacHapticsStation"
 
 codesign -s - -f "$app"
-print "$app"
+[[ -s "$app/Contents/Resources/XHaptics/xinput1_4.dll" ]] || { print -u2 "Missing Windows XInput bridge output"; exit 1; }
+rm -rf "$destination"
+mv "$app" "$destination"
+print "$destination"
