@@ -2,41 +2,70 @@ import SwiftUI
 
 @main
 struct MacHapticsStationApp: App {
-    @StateObject private var model: WizardModel
+    @StateObject private var root: RootModel
 
     init() {
-        _model = StateObject(wrappedValue: Self.makeModel())
+        _root = StateObject(wrappedValue: Self.makeRoot())
     }
 
     var body: some Scene {
         WindowGroup("Mac Haptics Station") {
-            WizardView(model: model)
+            RootView(model: root)
         }
         .windowResizability(.contentSize)
         .defaultSize(width: WizardView.size.width, height: WizardView.size.height)
         .defaultPosition(.center)
         .commands {
-            // The setup wizard is a single window.
+            // Both the setup wizard and the main interface are a single window.
             CommandGroup(replacing: .newItem) {}
         }
     }
 
     @MainActor
-    private static func makeModel() -> WizardModel {
-        // BACKEND WIRING POINT — real implementations from Core/.
-        // The setup wizard only needs the engine installer. Controllers are added
-        // after setup, so the future main UI should wire `ControllerDetector()`
-        // (or `StubDetector()` for UI testing without hardware) and
-        // `ControllerStore()` here.
+    private static func makeRoot() -> RootModel {
+        let setupCompleted = AppSettingsStore().load().setupCompleted
+        return RootModel(
+            wizard: setupCompleted ? nil : makeWizardModel(),
+            makeMainWindow: makeMainWindow
+        )
+    }
+
+    @MainActor
+    private static func makeWizardModel() -> WizardModel {
+        // BACKEND WIRING POINT — the setup wizard only needs the engine installer.
         let engineManager = EngineManager()
         let model = WizardModel()
         model.engineInstaller = engineManager.makeInstaller()
-        model.onFinish = {
-            // Phase 1: the main control UI arrives in a later milestone.
-            // For now, finishing setup closes the wizard window.
-            NSApp.windows.first { $0.isKeyWindow }?.close()
-                ?? NSApp.windows.first?.close()
-        }
         return model
+    }
+
+    @MainActor
+    private static func makeMainWindow() -> AnyView {
+        // BACKEND WIRING POINT — controllers: real implementations from Core/
+        // (use `StubDetector()` to test the UI without hardware).
+        let controllers = WizardModel(detector: ControllerDetector(), store: ControllerStore())
+
+        // BACKEND WIRING POINT — 飞智 engine settings: replace with the
+        // Core/XHapticsSettings/ implementation.
+        let xhaptics = StubXHapticsSettingsModel()
+
+        // BACKEND WIRING POINT — 强化引擎 preferences: pass `loadPreferences:` and
+        // `savePreferences:` to persist them (in-memory until then).
+        let enhanced = EnhancedSettingsModel()
+
+        // BACKEND WIRING POINT — 强化引擎 offline analysis. Nil disables "开始分析".
+        let onAnalyze: ((URL, EnhancedEnginePreferences) -> Void)? = nil
+
+        // BACKEND WIRING POINT — game launcher: replace with the
+        // Core/GameLauncher/ implementation.
+        let launcher = StubGameLauncher()
+
+        return AnyView(MainWindowView(
+            controllers: controllers,
+            xhaptics: xhaptics,
+            enhanced: enhanced,
+            launcher: launcher,
+            onAnalyze: onAnalyze
+        ))
     }
 }

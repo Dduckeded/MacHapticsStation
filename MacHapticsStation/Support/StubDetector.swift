@@ -12,14 +12,16 @@ final class StubDetector: ControllerDetecting {
             name: "Flydigi APEX 6",
             vendorID: 0x37D7,
             productID: 0x2401,
-            serialNumber: "STUB0001"
+            serialNumber: "STUB0001",
+            transport: .usb
         ),
         DetectedController(
             id: "045E:0B13:STUB0002",
             name: "Xbox Wireless Controller",
             vendorID: 0x045E,
             productID: 0x0B13,
-            serialNumber: "STUB0002"
+            serialNumber: "STUB0002",
+            transport: .bluetooth
         ),
         DetectedController(
             id: "057E:2007:",

@@ -43,7 +43,7 @@ final class WizardModel: ObservableObject {
     }
 
     // MARK: - Detection
-    // Not used by the setup wizard; kept for the post-setup main UI's controller picker.
+    // Not used by the setup wizard; drives the main UI's 添加手柄 page.
 
     func startDetection() {
         guard !isDetecting, let detector else { return }
@@ -103,7 +103,7 @@ final class WizardModel: ObservableObject {
     }
 
     // MARK: - Controllers
-    // Used by `ControllerPickerSheet`, which the setup wizard no longer presents.
+    // Used by the main UI's 添加手柄 page and its `ControllerPickerSheet`.
 
     func isAdded(_ controller: DetectedController) -> Bool {
         savedControllers.contains { $0.id == controller.id }
@@ -121,6 +121,11 @@ final class WizardModel: ObservableObject {
                 serialNumber: $0.serialNumber
             )
         }
+        store?.save(savedControllers)
+    }
+
+    func removeController(id: String) {
+        savedControllers.removeAll { $0.id == id }
         store?.save(savedControllers)
     }
 
