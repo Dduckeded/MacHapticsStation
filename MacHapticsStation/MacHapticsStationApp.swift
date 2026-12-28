@@ -56,9 +56,7 @@ struct MacHapticsStationApp: App {
         // BACKEND WIRING POINT — 强化引擎 offline analysis. Nil disables "开始分析".
         let onAnalyze: ((URL, EnhancedEnginePreferences) -> Void)? = nil
 
-        // BACKEND WIRING POINT — game launcher: replace with the
-        // Core/GameLauncher/ implementation.
-        let launcher = StubGameLauncher()
+        let launcher = GameLauncherModel()
 
         return AnyView(MainWindowView(
             controllers: controllers,
