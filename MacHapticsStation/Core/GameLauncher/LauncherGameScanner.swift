@@ -33,7 +33,7 @@ enum LaunchableGameScanner {
                 flydigiSupportNote: flydigi,
                 enhancedSupportNote: enhanced
                     ? "✓ 已生成强化引擎适配"
-                    : "✗ 尚未适配，点击左侧强化引擎设置生成"
+                    : "✗ 尚未适配，点击左下角强化引擎生成"
             )
         }
 

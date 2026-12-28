@@ -17,7 +17,7 @@ enum MainSection: String, CaseIterable, Identifiable {
         switch self {
         case .addController: return "添加手柄"
         case .flydigiSettings: return "飞智震动引擎设置"
-        case .enhancedSettings: return "强化引擎设置"
+        case .enhancedSettings: return "强化引擎"
         case .launchGame: return "启动游戏"
         }
     }
@@ -144,6 +144,28 @@ struct EnhancedEnginePreferences: Codable, Equatable {
     static let presetNames: [(name: String, title: String)] = [
         ("balanced", "均衡"), ("aggressive", "激进"), ("precise", "精准"), ("fast", "快速")
     ]
+}
+
+// MARK: - 强化引擎 offline analysis
+//
+// Implemented by Core/EnhancedEngine/ProfileBuildService; observed by the
+// 强化引擎 page to show live progress and the final result.
+
+@MainActor
+protocol ProfileAnalyzing: ObservableObject {
+    /// Overall progress 0...1 while a build runs.
+    var progress: Double { get }
+    /// Simplified-Chinese status line for the settings page.
+    var statusText: String { get }
+    /// True while a build is running.
+    var isBuilding: Bool { get }
+    @discardableResult
+    func buildProfile(
+        for gameURL: URL,
+        preferences: EnhancedEnginePreferences,
+        displayName: String?
+    ) async throws -> GameProfile
+    func cancel()
 }
 
 // MARK: - Game launcher

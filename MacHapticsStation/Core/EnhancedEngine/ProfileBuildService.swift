@@ -38,7 +38,7 @@ enum ProfileBuildError: LocalizedError {
 }
 
 @MainActor
-final class ProfileBuildService: ObservableObject {
+final class ProfileBuildService: ObservableObject, ProfileAnalyzing {
     /// Overall progress 0...1 (monotonically increasing while a build runs).
     @Published var progress: Double = 0
     /// Simplified-Chinese status line for the settings page.
