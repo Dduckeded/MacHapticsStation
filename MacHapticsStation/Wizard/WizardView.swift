@@ -16,10 +16,6 @@ struct WizardView: View {
         .frame(width: Self.size.width, height: Self.size.height)
         .background(Color(nsColor: .windowBackgroundColor))
         .clipped()
-        .onAppear { model.startDetection() }
-        .sheet(isPresented: $model.showPicker) {
-            ControllerPickerSheet(model: model)
-        }
     }
 
     @ViewBuilder

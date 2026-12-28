@@ -24,19 +24,16 @@ struct MacHapticsStationApp: App {
     @MainActor
     private static func makeModel() -> WizardModel {
         // BACKEND WIRING POINT — real implementations from Core/.
-        // Launch with `--stub-controllers` to use fake controllers when no
-        // hardware is connected (used for UI testing).
-        let stubOnly = CommandLine.arguments.contains("--stub-controllers")
-        let detector: ControllerDetecting = stubOnly ? StubDetector() : ControllerDetector()
-        let store: ControllerStoring? = ControllerStore()
-
+        // The setup wizard only needs the engine installer. Controllers are added
+        // after setup, so the future main UI should wire `ControllerDetector()`
+        // (or `StubDetector()` for UI testing without hardware) and
+        // `ControllerStore()` here.
         let engineManager = EngineManager()
-        let model = WizardModel(detector: detector, store: store)
+        let model = WizardModel()
         model.engineInstaller = engineManager.makeInstaller()
         model.onFinish = {
             // Phase 1: the main control UI arrives in a later milestone.
             // For now, finishing setup closes the wizard window.
-            model.stopDetection()
             NSApp.windows.first { $0.isKeyWindow }?.close()
                 ?? NSApp.windows.first?.close()
         }

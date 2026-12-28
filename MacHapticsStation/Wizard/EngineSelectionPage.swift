@@ -5,14 +5,8 @@ struct EngineSelectionPage: View {
 
     var body: some View {
         VStack(spacing: 24) {
-            VStack(spacing: 6) {
-                Text("安装振动引擎")
-                    .font(.largeTitle.bold())
-                if let controller = model.selectedController {
-                    Text("为“\(controller.name)”选择引擎，可多选")
-                        .foregroundStyle(.secondary)
-                }
-            }
+            Text("安装振动引擎")
+                .font(.largeTitle.bold())
 
             VStack(spacing: RowMetrics.spacing) {
                 ForEach(EngineChoice.allCases) { choice in

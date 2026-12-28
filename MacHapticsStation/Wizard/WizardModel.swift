@@ -16,11 +16,11 @@ final class WizardModel: ObservableObject {
     @Published private(set) var isMovingForward = true
     @Published private(set) var savedControllers: [SavedController] = []
     @Published private(set) var detectedControllers: [DetectedController] = []
-    @Published var showPicker = false
     @Published private(set) var selectedEngines: Set<EngineChoice> = []
     @Published private(set) var installPhase: InstallPhase = .idle
     /// Last reported progress, kept so the bar does not reset when an install fails.
     @Published private(set) var installProgress: Double = 0
+    /// Always nil during first-run setup: controllers are added after it.
     @Published private(set) var selectedControllerID: String?
 
     /// Backend hook that installs the chosen engines and reports phases.
@@ -42,11 +42,8 @@ final class WizardModel: ObservableObject {
         savedControllers = store?.load() ?? []
     }
 
-    var selectedController: SavedController? {
-        savedControllers.first { $0.id == selectedControllerID }
-    }
-
     // MARK: - Detection
+    // Not used by the setup wizard; kept for the post-setup main UI's controller picker.
 
     func startDetection() {
         guard !isDetecting, let detector else { return }
@@ -63,6 +60,13 @@ final class WizardModel: ObservableObject {
     }
 
     // MARK: - Navigation
+
+    /// The welcome page's "安装引擎" button. Only acts on the welcome page, so a second
+    /// click during the slide cannot skip past engine selection.
+    func showEngineSelection() {
+        guard page == .welcome else { return }
+        go(to: .engine)
+    }
 
     func advance() {
         guard let next = WizardPage(rawValue: page.rawValue + 1) else { return }
@@ -99,6 +103,7 @@ final class WizardModel: ObservableObject {
     }
 
     // MARK: - Controllers
+    // Used by `ControllerPickerSheet`, which the setup wizard no longer presents.
 
     func isAdded(_ controller: DetectedController) -> Bool {
         savedControllers.contains { $0.id == controller.id }
@@ -117,14 +122,6 @@ final class WizardModel: ObservableObject {
             )
         }
         store?.save(savedControllers)
-    }
-
-    func selectController(_ id: String) {
-        guard page == .welcome,
-              let controller = savedControllers.first(where: { $0.id == id }) else { return }
-        selectedControllerID = id
-        selectedEngines = controller.engineChoice.map { [$0] } ?? []
-        advance()
     }
 
     // MARK: - Engines
