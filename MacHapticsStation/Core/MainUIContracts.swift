@@ -175,12 +175,22 @@ protocol ProfileAnalyzing: ObservableObject {
 
 // MARK: - Per-game input backend
 
-/// Which virtual gamepad path a game is launched with.
+/// Which virtual gamepad persona a game is launched with. Mirrors the
+/// persona set offered by OpenJoystickDriver 0.9.3, plus `.off`.
 enum GameInputBackend: String, Codable, CaseIterable, Identifiable {
-    /// Apple GameController virtual gamepad injection (default).
-    case gameController
-    /// SDL input backend injection.
-    case sdl
+    /// Automatic: detect the best persona for the game/controller
+    /// combination (delegates to OJD's automatic selection). The default.
+    case auto
+    /// For Steam and SDL games.
+    case steamSdl
+    /// Generic HID gamepad.
+    case genericHid
+    /// For Apple Game Controller games.
+    case appleGameController
+    /// For older Unity games.
+    case legacyUnity
+    /// For DualSense games.
+    case dualSense
     /// No injection at all.
     case off
 
@@ -188,9 +198,36 @@ enum GameInputBackend: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .gameController: return "默认（GameController 虚拟手柄）"
-        case .sdl: return "SDL 输入后端"
+        case .auto: return "自动（检测最佳选项）"
+        case .steamSdl: return "适用于 Steam 和 SDL 游戏"
+        case .genericHid: return "通用 HID 游戏手柄"
+        case .appleGameController: return "适用于 Apple Game Controller 游戏"
+        case .legacyUnity: return "适用于较旧的 Unity 游戏"
+        case .dualSense: return "适用于 DualSense 游戏"
         case .off: return "关闭（不注入）"
+        }
+    }
+
+    /// Compact label for the in-row menu button.
+    var shortTitle: String {
+        switch self {
+        case .auto: return "自动"
+        case .steamSdl: return "Steam/SDL"
+        case .genericHid: return "通用 HID"
+        case .appleGameController: return "GameController"
+        case .legacyUnity: return "旧 Unity"
+        case .dualSense: return "DualSense"
+        case .off: return "关闭"
+        }
+    }
+
+    /// Migration from the pre-persona encoding.
+    var migratedRawValue: String? {
+        switch self {
+        case .auto: return nil
+        case .steamSdl: return "sdl"
+        case .appleGameController: return "gameController"
+        default: return nil
         }
     }
 }
@@ -204,8 +241,8 @@ struct GameEntry: Identifiable, Hashable {
     /// (No Flydigi indicator: the X-Haptics engine works with any game that
     /// has sound, so per-game support detection is unnecessary.)
     var enhancedSupportNote: String?
-    /// Per-game virtual gamepad injection choice (default: GameController).
-    var inputBackend: GameInputBackend = .gameController
+    /// Per-game virtual gamepad injection choice (default: automatic).
+    var inputBackend: GameInputBackend = .auto
 }
 
 /// View-model contract for the launch-game page.
