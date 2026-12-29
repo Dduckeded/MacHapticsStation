@@ -102,12 +102,33 @@ enum LaunchableGameScanner {
 
     private static func isGame(_ bundle: Bundle) -> Bool {
         let category = (bundle.infoDictionary?["LSApplicationCategoryType"] as? String)?.lowercased()
-        return category == "public.app-category.games"
+        if category == "public.app-category.games"
             || category?.hasPrefix("public.app-category.games.") == true
-            || category?.hasSuffix("-games") == true
-            || bundle.infoDictionary?["SteamAppId"] != nil
-            || bundle.url(forResource: "steam_appid", withExtension: "txt") != nil
+            || category?.hasSuffix("-games") == true { return true }
+        if bundle.infoDictionary?["SteamAppId"] != nil { return true }
+        if bundle.url(forResource: "steam_appid", withExtension: "txt") != nil { return true }
+        // Games that declare gamepad support but no store category
+        // (common for open-source and ported titles).
+        for key in ["GCSupportsControllerUserInteraction", "GCSupportsControllerGamepad"] {
+            if (bundle.infoDictionary?[key] as? Bool) == true { return true }
+        }
+        // Well-known games whose metadata declares neither category nor gamepads.
+        if let id = bundle.bundleIdentifier?.lowercased(), knownGameBundleIDs.contains(id) {
+            return true
+        }
+        return false
     }
+
+    /// Games known to lack game metadata in their bundles. Anything else the
+    /// heuristics miss can still be added via the manual "添加游戏…" UI.
+    private static let knownGameBundleIDs: Set<String> = [
+        "net.sourceforge.supertuxkart",
+        "org.supertuxkart.supertuxkart",
+        "com.github.stenzek.duckstation",
+        "org.ryujinx.ryujinx",
+        "net.pcsx2.pcsx2",
+        "org.rpcz3.rpcz3",
+    ]
 
     private static func spotlightGames() -> [URL] {
         let query = """
