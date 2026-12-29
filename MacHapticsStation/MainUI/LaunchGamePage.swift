@@ -1,12 +1,33 @@
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// `GameLaunching` doesn't declare the manual-add entry point, so the page asks for it separately.
+@MainActor
+private protocol ManualGameAdding {
+    func addGame(at url: URL, name: String?) async throws
+}
+
+extension GameLauncherModel: ManualGameAdding {}
+
+private final class ManualAddStatus: ObservableObject {
+    @Published var error: String?
+}
 
 /// 启动游戏: the scanned game list and OJD-derived launcher options.
 struct LaunchGamePage<Launcher: GameLaunching>: View {
     @ObservedObject var launcher: Launcher
+    @StateObject private var manualAdd = ManualAddStatus()
 
     var body: some View {
         PageScroll {
             toolbar
+
+            if let error = manualAdd.error {
+                Text(error)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if launcher.games.isEmpty {
                 empty
@@ -35,6 +56,38 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
                 Task { await launcher.scanGames() }
             }
             .disabled(launcher.scanning)
+            if let adder = launcher as? any ManualGameAdding {
+                Button("添加游戏…") { chooseGame(for: adder) }
+                    .help("手动添加扫描没有识别到的游戏")
+            }
+        }
+    }
+
+    @MainActor
+    private func chooseGame(for adder: any ManualGameAdding) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.application, .folder]
+        panel.message = "选择游戏的 .app 或安装文件夹"
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [manualAdd] response in
+            guard response == .OK, let url = panel.url else { return }
+            manualAdd.error = nil
+            Task {
+                do {
+                    try await adder.addGame(at: url, name: nil)
+                } catch {
+                    manualAdd.error = "添加失败：\(error.localizedDescription)"
+                }
+            }
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
         }
     }
 
