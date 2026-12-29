@@ -173,6 +173,28 @@ protocol ProfileAnalyzing: ObservableObject {
 // Implemented on top of the ported OpenJoystickDriver (latest upstream,
 // MIT OR Apache-2.0) in Core/GameLauncher/.
 
+// MARK: - Per-game input backend
+
+/// Which virtual gamepad path a game is launched with.
+enum GameInputBackend: String, Codable, CaseIterable, Identifiable {
+    /// Apple GameController virtual gamepad injection (default).
+    case gameController
+    /// SDL input backend injection.
+    case sdl
+    /// No injection at all.
+    case off
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .gameController: return "默认（GameController 虚拟手柄）"
+        case .sdl: return "SDL 输入后端"
+        case .off: return "关闭（不注入）"
+        }
+    }
+}
+
 /// A launchable game with per-engine support hints for the UI.
 struct GameEntry: Identifiable, Hashable {
     var id: String
@@ -182,6 +204,8 @@ struct GameEntry: Identifiable, Hashable {
     /// (No Flydigi indicator: the X-Haptics engine works with any game that
     /// has sound, so per-game support detection is unnecessary.)
     var enhancedSupportNote: String?
+    /// Per-game virtual gamepad injection choice (default: GameController).
+    var inputBackend: GameInputBackend = .gameController
 }
 
 /// View-model contract for the launch-game page.
@@ -196,6 +220,13 @@ protocol GameLaunching: ObservableObject {
     /// OJD-style options surface (populated as the port lands).
     var optionGroups: [LauncherOptionGroup] { get }
     func setOption(_ key: String, value: String) async
+    /// Change a game's virtual gamepad injection backend (persisted).
+    func setInputBackend(_ backend: GameInputBackend, for game: GameEntry) async
+}
+
+extension GameLaunching {
+    /// Default no-op so conformances stay source-compatible.
+    func setInputBackend(_ backend: GameInputBackend, for game: GameEntry) async {}
 }
 
 /// A group of OJD-derived launcher options shown in the UI.
