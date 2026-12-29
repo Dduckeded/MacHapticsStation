@@ -59,9 +59,9 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
             title: game.name,
             subtitle: notes.isEmpty ? nil : notes.joined(separator: "\n")
         ) {
-            VStack(alignment: .trailing, spacing: 4) {
-                supportBadge("强化引擎", note: game.enhancedSupportNote)
-            }
+            supportBadge("强化引擎", note: game.enhancedSupportNote)
+
+            backendMenu(game)
 
             Button {
                 Task { await launcher.launch(game) }
@@ -78,6 +78,40 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
             }
             .disabled(launcher.launchingGameID != nil)
             .accessibilityLabel("启动 \(game.name)")
+        }
+    }
+
+    /// Compact per-game input backend selector: short label on the row, full titles in the menu.
+    private func backendMenu(_ game: GameEntry) -> some View {
+        Menu {
+            Picker("输入后端", selection: Binding(
+                get: { game.inputBackend },
+                set: { backend in Task { await launcher.setInputBackend(backend, for: game) } }
+            )) {
+                ForEach(GameInputBackend.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text(shortTitle(game.inputBackend))
+        }
+        .fixedSize()
+        // Same slot width in every row, so the badges stay aligned.
+        .frame(width: 68, alignment: .trailing)
+        .help("""
+            默认 = 启动时注入 Apple GameController 虚拟手柄（推荐）
+            SDL = 使用 SDL 输入后端注入
+            关闭 = 不注入虚拟手柄
+            """)
+        .accessibilityLabel("\(game.name) 输入后端")
+        .accessibilityValue(shortTitle(game.inputBackend))
+    }
+
+    private func shortTitle(_ backend: GameInputBackend) -> String {
+        switch backend {
+        case .gameController: return "默认"
+        case .sdl: return "SDL"
+        case .off: return "关闭"
         }
     }
 

@@ -33,17 +33,20 @@ final class StubGameLauncher: @preconcurrency GameLaunching {
         GameEntry(
             id: "stub.racing", name: "Asphalt Demo",
             bundleURL: URL(fileURLWithPath: "/Applications/Asphalt Demo.app"),
-            enhancedSupportNote: "✓ 已生成强化引擎适配"
+            enhancedSupportNote: "✓ 已生成强化引擎适配",
+            inputBackend: .gameController
         ),
         GameEntry(
             id: "stub.shooter", name: "Star Shooter",
             bundleURL: URL(fileURLWithPath: "/Applications/Star Shooter.app"),
-            enhancedSupportNote: "✗ 尚未适配，点击左下角强化引擎生成"
+            enhancedSupportNote: "✗ 尚未适配，点击左下角强化引擎生成",
+            inputBackend: .sdl
         ),
         GameEntry(
             id: "stub.platformer", name: "像素冒险",
             bundleURL: URL(fileURLWithPath: "/Applications/Pixel Adventure.app"),
-            enhancedSupportNote: "✗ 尚未适配，点击左下角强化引擎生成"
+            enhancedSupportNote: "✗ 尚未适配，点击左下角强化引擎生成",
+            inputBackend: .off
         ),
     ]
 
@@ -64,6 +67,11 @@ final class StubGameLauncher: @preconcurrency GameLaunching {
         try? await Task.sleep(nanoseconds: 1_500_000_000)
         statusText = "已模拟启动 \(game.name)"
         launchingGameID = nil
+    }
+
+    func setInputBackend(_ backend: GameInputBackend, for game: GameEntry) async {
+        guard let index = games.firstIndex(where: { $0.id == game.id }) else { return }
+        games[index].inputBackend = backend
     }
 
     func setOption(_ key: String, value: String) async {
