@@ -8,6 +8,29 @@ enum AnalysisOutcome {
     case failure(String)
 }
 
+/// Which keyword list the editor edits: `.none` means no custom keywords are
+/// added (built-in keywords only), a category targets that category's list.
+enum KeywordTarget: Hashable {
+    case none
+    case category(HapticCategory)
+
+    /// Storage key inside `EnhancedEnginePreferences.customKeywords`;
+    /// nil for `.none` (nothing is stored).
+    var storageKey: String? {
+        switch self {
+        case .none: return nil
+        case .category(let category): return category.rawValue
+        }
+    }
+
+    var displayTitle: String {
+        switch self {
+        case .none: return "无（不额外添加）"
+        case .category(let category): return category.displayTitle
+        }
+    }
+}
+
 /// State behind the 强化引擎 page. It outlives the page, so the chosen game,
 /// the preferences and the analysis result survive going back to the grid.
 @MainActor
@@ -29,7 +52,7 @@ final class EnhancedSettingsModel: ObservableObject {
     @Published private(set) var analysisRunning = false
     @Published private(set) var analysisCancelled = false
     @Published private(set) var cancelRequested = false
-    @Published var keywordCategory: HapticCategory = .explosion
+    @Published var keywordTarget: KeywordTarget = .none
     @Published var newKeyword = ""
 
     private let savePreferences: (EnhancedEnginePreferences) -> Void
@@ -117,7 +140,7 @@ final class EnhancedSettingsModel: ObservableObject {
     // MARK: Keywords
 
     var keywords: [String] {
-        preferences.customKeywords[keywordCategory.rawValue] ?? []
+        preferences.customKeywords[keywordTarget.storageKey ?? ""] ?? []
     }
 
     /// Accepts one keyword or several separated by commas.
@@ -138,7 +161,8 @@ final class EnhancedSettingsModel: ObservableObject {
     }
 
     private func setKeywords(_ list: [String]) {
-        preferences.customKeywords[keywordCategory.rawValue] = list.isEmpty ? nil : list
+        guard let key = keywordTarget.storageKey else { return }
+        preferences.customKeywords[key] = list.isEmpty ? nil : list
     }
 }
 
@@ -258,44 +282,52 @@ struct EnhancedSettingsPage<Analyzer: ProfileAnalyzing>: View {
 
     private var keywordEditor: some View {
         SettingsCard(title: "自定义关键词") {
-            SettingRow(title: "声音类别") {
-                Picker("声音类别", selection: $model.keywordCategory) {
+            SettingRow(title: "关键词目标") {
+                Picker("关键词目标", selection: $model.keywordTarget) {
+                    Text("无（不额外添加）").tag(KeywordTarget.none)
                     ForEach(HapticCategory.allCases) { category in
                         let count = model.preferences.customKeywords[category.rawValue]?.count ?? 0
                         Text(count > 0 ? "\(category.displayTitle)（\(count)）" : category.displayTitle)
-                            .tag(category)
+                            .tag(KeywordTarget.category(category))
                     }
                 }
                 .labelsHidden()
-                .frame(width: 180, alignment: .trailing)
+                .frame(width: 200, alignment: .trailing)
             }
-            .help("选择要编辑关键词的声音类别")
+            .help("选择“无”则不添加任何自定义关键词，分析时仅使用内置关键词")
 
-            if let defaults = ProfileDefaults.keywords[model.keywordCategory], !defaults.isEmpty {
-                Text("默认关键词：" + defaults.joined(separator: "、"))
-                    .font(.caption)
+            if model.keywordTarget == .none {
+                Text("不添加自定义关键词，分析时仅使用内置关键词分类")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .help("内置关键词始终生效，自定义关键词会追加在其后")
-            }
-
-            if model.keywords.isEmpty {
-                Text("该类别暂无自定义关键词")
-                    .foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], alignment: .leading, spacing: 8) {
-                    ForEach(model.keywords, id: \.self) { keywordChip($0) }
+                if case .category(let category) = model.keywordTarget,
+                   let defaults = ProfileDefaults.keywords[category], !defaults.isEmpty {
+                    Text("默认关键词：" + defaults.joined(separator: "、"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help("内置关键词始终生效，自定义关键词会追加在其后")
                 }
-            }
 
-            HStack(spacing: 8) {
-                TextField("添加关键词（可用逗号分隔多个）", text: $model.newKeyword)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { model.addKeywords() }
-                    .help("音效名称包含关键词时，归入所选类别")
-                Button("添加") { model.addKeywords() }
-                    .disabled(model.newKeyword.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .help("将关键词加入所选类别")
+                if model.keywords.isEmpty {
+                    Text("该类别暂无自定义关键词")
+                        .foregroundStyle(.secondary)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], alignment: .leading, spacing: 8) {
+                        ForEach(model.keywords, id: \.self) { keywordChip($0) }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("添加关键词（可用逗号分隔多个）", text: $model.newKeyword)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.addKeywords() }
+                        .help("音效名称包含关键词时，归入所选类别")
+                    Button("添加") { model.addKeywords() }
+                        .disabled(model.newKeyword.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .help("将关键词加入所选类别")
+                }
             }
         }
     }
