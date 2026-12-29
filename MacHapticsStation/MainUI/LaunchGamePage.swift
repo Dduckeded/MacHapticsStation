@@ -146,26 +146,18 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            Text(shortTitle(game.inputBackend))
+            Text(game.inputBackend.shortTitle)
         }
         .fixedSize()
-        // Same slot width in every row, so the badges stay aligned.
-        .frame(width: 68, alignment: .trailing)
+        // Same slot width in every row (fits the longest short title), so the badges stay aligned.
+        .frame(width: 144, alignment: .trailing)
         .help("""
-            默认 = 启动时注入 Apple GameController 虚拟手柄（推荐）
-            SDL = 使用 SDL 输入后端注入
+            自动 = 启动时自动检测最适合该游戏和手柄的虚拟手柄类型（默认）
+            其他类型 = 使用名称所示的虚拟手柄
             关闭 = 不注入虚拟手柄
             """)
         .accessibilityLabel("\(game.name) 输入后端")
-        .accessibilityValue(shortTitle(game.inputBackend))
-    }
-
-    private func shortTitle(_ backend: GameInputBackend) -> String {
-        switch backend {
-        case .gameController: return "默认"
-        case .sdl: return "SDL"
-        case .off: return "关闭"
-        }
+        .accessibilityValue(game.inputBackend.shortTitle)
     }
 
     /// The note's leading ✓ / ✗ decides the badge; anything else is unknown.

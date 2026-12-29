@@ -34,19 +34,19 @@ final class StubGameLauncher: @preconcurrency GameLaunching {
             id: "stub.racing", name: "Asphalt Demo",
             bundleURL: URL(fileURLWithPath: "/Applications/Asphalt Demo.app"),
             enhancedSupportNote: "✓ 已生成强化引擎适配",
-            inputBackend: .gameController
+            inputBackend: .auto
         ),
         GameEntry(
             id: "stub.shooter", name: "Star Shooter",
             bundleURL: URL(fileURLWithPath: "/Applications/Star Shooter.app"),
             enhancedSupportNote: "✗ 尚未适配，点击左下角强化引擎生成",
-            inputBackend: .sdl
+            inputBackend: .steamSdl
         ),
         GameEntry(
             id: "stub.platformer", name: "像素冒险",
             bundleURL: URL(fileURLWithPath: "/Applications/Pixel Adventure.app"),
             enhancedSupportNote: "✗ 尚未适配，点击左下角强化引擎生成",
-            inputBackend: .off
+            inputBackend: .legacyUnity
         ),
     ]
 
