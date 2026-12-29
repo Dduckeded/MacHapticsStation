@@ -77,6 +77,17 @@ enum LaunchableGameScanner {
         return bundle
     }
 
+    /// Resolves a user-picked URL to a launchable game bundle: the URL itself
+    /// when it is one, otherwise the first launchable .app found inside it
+    /// (e.g. when the user picked an install folder instead of the .app).
+    static func resolveGameURL(_ url: URL) -> URL? {
+        if launchableBundle(at: url) != nil { return url }
+        let candidates = bundles(under: url, depth: 3).filter { launchableBundle(at: $0) != nil }
+        return candidates.first {
+            !["uninstall", "setup", "uninstaller"].contains(where: $0.lastPathComponent.lowercased().contains)
+        } ?? candidates.first
+    }
+
     /// OJD keys launch settings by application bundle ID, or resolved executable path without one.
     static func launchSettingKey(for bundle: Bundle) -> String {
         if let identifier = bundle.bundleIdentifier, !identifier.isEmpty { return identifier }

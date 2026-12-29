@@ -137,7 +137,8 @@ actor LauncherSettingsStore {
     }
 
     func addGame(at url: URL, name: String?) throws {
-        guard let bundle = LaunchableGameScanner.launchableBundle(at: url) else { throw SettingsError.invalidBundle }
+        guard let bundle = LaunchableGameScanner.resolveGameURL(url).flatMap(LaunchableGameScanner.launchableBundle(at:))
+        else { throw SettingsError.invalidBundle }
         var current = try preferences()
         let path = bundle.bundleURL.path
         let manual = LaunchableGameScanner.ManualGame(path: path, name: name)
