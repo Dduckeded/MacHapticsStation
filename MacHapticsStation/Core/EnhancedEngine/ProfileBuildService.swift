@@ -197,6 +197,13 @@ enum ProfileBuilder {
 
         // 4. Train acoustic prototypes ---------------------------------------
         var prototypes: [String: [[Float]]] = [:]
+        // Resolve an ffmpeg binary for Ogg/FLAC/Wwise-Vorbis decode. Detection
+        // only — analysis must not surprise-download; the engine install step
+        // (AdaptiveEngine.install → FFmpegManager.ensureAvailable) owns
+        // installing/updating ffmpeg. When no binary exists, Ogg/FLAC are
+        // skipped as before and the final status notes it.
+        let ffmpeg = FFmpegManager.bestAvailable()?.url
+        var ffmpegDecoded: [String: Int] = [:]
         if preferences.trainAcousticPrototypes, preferences.maxPrototypesPerCategory > 0 {
             report(0.5, "正在训练声学原型…")
             let groups = trainingGroups(trainingFiles, includeAmbient: preferences.includeAmbient)
@@ -208,7 +215,10 @@ enum ProfileBuilder {
             for (group, chunks) in zip(groups, batches) {
                 for chunk in chunks {
                     try Task.checkCancellation()
-                    let result = try FeatureTrainer.train(chunk)
+                    let result = try FeatureTrainer.train(chunk, ffmpeg: ffmpeg)
+                    for (ext, count) in result.ffmpegDecodedFilesByExtension {
+                        ffmpegDecoded[ext, default: 0] += count
+                    }
                     let limit = preferences.maxPrototypesPerCategory
                     if let vectors = result.prototypes[group.category.rawValue], !vectors.isEmpty {
                         let existing = prototypes[group.category.rawValue] ?? []
@@ -254,7 +264,20 @@ enum ProfileBuilder {
         } catch {
             throw ProfileBuildError.writeFailed(output, error)
         }
-        report(1, "适配完成")
+        // Final status notes ffmpeg usage: decoded Ogg/FLAC when a binary was
+        // available, or the formats skipped when none was.
+        let ffmpegOnlyExtensions = Set(["ogg", "oga", "flac", "wem"])
+        let ffmpegCandidateCount = trainingFiles
+            .filter { ffmpegOnlyExtensions.contains($0.url.pathExtension.lowercased()) }.count
+        var finalStatus = "适配完成"
+        if !ffmpegDecoded.isEmpty {
+            let decoded = ffmpegDecoded.values.reduce(0, +)
+            let formats = ffmpegDecoded.keys.sorted().map { ".\($0)" }.joined(separator: "、")
+            finalStatus = "适配完成（ffmpeg 已解码 \(decoded) 个 \(formats) 文件）"
+        } else if ffmpeg == nil, ffmpegCandidateCount > 0 {
+            finalStatus = "适配完成（未检测到 ffmpeg，已跳过 \(ffmpegCandidateCount) 个 Ogg/FLAC/Wwise 音频）"
+        }
+        report(1, finalStatus)
         return profile
     }
 

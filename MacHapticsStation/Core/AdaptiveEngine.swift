@@ -30,15 +30,28 @@ final class AdaptiveEngine: HapticEngine {
     }
 
     func install(onProgress: @escaping (Double, String) -> Void) async throws {
-        onProgress(0.2, "正在准备自研引擎")
+        onProgress(0.15, "正在准备自研引擎")
         try await Task.sleep(nanoseconds: 300_000_000)
-        onProgress(0.7, "正在注册自研引擎")
+        onProgress(0.4, "正在注册自研引擎")
         let root = Self.supportRoot
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let marker: [String: Any] = ["engine": "adaptive", "version": 0, "status": "placeholder"]
         let data = try JSONSerialization.data(withJSONObject: marker, options: [.prettyPrinted])
         try data.write(to: root.appending(path: "adaptive-engine.json"), options: .atomic)
         try await Task.sleep(nanoseconds: 300_000_000)
+
+        // ffmpeg (owner's decision: detect at install time — update when
+        // present, install the latest build when absent) so the offline
+        // analyzer can decode Ogg/Vorbis, FLAC and best-effort Wwise `.wem`.
+        // Best effort: the engine works without it, it just trains on fewer
+        // formats, so a failure degrades to a status note, never an error.
+        do {
+            _ = try await FFmpegManager.ensureAvailable { fraction, text in
+                onProgress(0.45 + 0.45 * min(max(0, fraction), 1), text)
+            }
+        } catch {
+            onProgress(0.9, "未安装 ffmpeg：Ogg/FLAC 等音频将不参与训练（自研引擎仍可正常使用）")
+        }
         onProgress(1.0, "自研自适应引擎已就绪")
     }
 

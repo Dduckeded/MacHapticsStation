@@ -13,23 +13,47 @@ struct FeatureTrainingResult {
     fileprivate(set) var unsupportedFilesByExtension: [String: Int] = [:]
     fileprivate(set) var failedFiles = 0
     fileprivate(set) var filesWithoutUsableFrames = 0
+    /// Files decoded through ffmpeg (Ogg/FLAC/Wwise Vorbis), per extension.
+    fileprivate(set) var ffmpegDecodedFilesByExtension: [String: Int] = [:]
+    /// Files ffmpeg could not decode (notably some Wwise `.wem`), per extension.
+    fileprivate(set) var ffmpegSkippedFilesByExtension: [String: Int] = [:]
 }
 
 enum FeatureTrainer {
     private static let supportedExtensions = Set(["wav", "caf", "aiff", "mp3", "m4a"])
+    /// Extensions AVFoundation cannot read but ffmpeg can; `.wem` is
+    /// best-effort (many Wwise WEMs are Vorbis in a tweaked container that
+    /// stock ffmpeg rejects — those are skipped silently).
+    private static let ffmpegExtensions = Set(["ogg", "oga", "flac", "wem"])
     private static let prototypeLimit = 200
     private static let bufferFrames: AVAudioFrameCount = 8_192
 
-    static func train(_ files: [AudioTrainingFile]) throws -> FeatureTrainingResult {
+    /// `ffmpeg` (optional) enables decoding of Ogg/Vorbis, FLAC and
+    /// best-effort Wwise `.wem` files by transcoding them to temporary
+    /// 48 kHz mono WAV files that feed the existing training path.
+    static func train(_ files: [AudioTrainingFile], ffmpeg: URL? = nil) throws -> FeatureTrainingResult {
         var result = FeatureTrainingResult()
         var reservoirs: [HapticCategory: PrototypeReservoir] = [:]
         let extractor = try ProfileFrameFeatures()
         for file in files {
             let ext = file.url.pathExtension.lowercased()
-            guard supportedExtensions.contains(ext) else {
-                result.unsupportedFilesByExtension[ext, default: 0] += 1
-                continue
+            var source = file.url
+            if !supportedExtensions.contains(ext) {
+                guard let ffmpeg, ffmpegExtensions.contains(ext) else {
+                    result.unsupportedFilesByExtension[ext, default: 0] += 1
+                    continue
+                }
+                do {
+                    source = try decodeWithFFmpeg(ffmpeg, from: file.url)
+                    result.ffmpegDecodedFilesByExtension[ext, default: 0] += 1
+                } catch {
+                    // Undecodable containers (e.g. some Wwise `.wem`) are
+                    // skipped silently — training continues without them.
+                    result.ffmpegSkippedFilesByExtension[ext, default: 0] += 1
+                    continue
+                }
             }
+            defer { if source != file.url { try? FileManager.default.removeItem(at: source) } }
 
             var reservoir = reservoirs[file.category] ?? PrototypeReservoir()
             var framer = SampleFramer()
@@ -40,7 +64,7 @@ enum FeatureTrainer {
                 reservoir.insert(features)
             }
             do {
-                try readMono(file.url) { framer.append($0, frame: accept) }
+                try readMono(source) { framer.append($0, frame: accept) }
                 framer.finish(frame: accept)
                 result.decodedFiles += 1
                 if reservoir.seen == (reservoirs[file.category]?.seen ?? 0) {
@@ -56,6 +80,36 @@ enum FeatureTrainer {
             result.prototypes[category.rawValue] = reservoir.vectors
         }
         return result
+    }
+
+    /// Decodes `input` to a temporary 48 kHz mono WAV via
+    /// `ffmpeg -i <in> -ar 48000 -ac 1 -f wav <out>`. The caller owns (and
+    /// should delete) the returned file.
+    private static func decodeWithFFmpeg(_ ffmpeg: URL, from input: URL) throws -> URL {
+        try Task.checkCancellation()
+        let output = FileManager.default.temporaryDirectory
+            .appending(path: "mhs-train-\(UUID().uuidString).wav")
+        let process = Process()
+        process.executableURL = ffmpeg
+        process.arguments = ["-hide_banner", "-loglevel", "error", "-y",
+                             "-i", input.path, "-ar", "48000", "-ac", "1", "-f", "wav", output.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let stop = DispatchWorkItem {
+            if process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 120, execute: stop)
+        defer { stop.cancel() }
+        process.waitUntilExit()
+        let values = try? output.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard process.terminationStatus == 0, values?.isRegularFile == true,
+              let size = values?.fileSize, size > 44 else {
+            try? FileManager.default.removeItem(at: output)
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return output
     }
 
     private enum AudioReadError: Error {
