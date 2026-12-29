@@ -41,11 +41,68 @@ not the virtual-pad publisher. Mac Haptics Station does not open it or submit ex
 Explicit `ojd profile activate` and its app/endpoint equivalents write `ActiveProfiles.plist`
 and other profile state, so the launcher does not invoke them. There is no read-only activation
 API upstream; an inactive profile must be enabled in OJD before foreground selection can apply it.
-The app and extension versions are reported separately. On the verification Mac, both report
-`0.6.0-alpha.1` (registered dext build `1.19.64`, active/enabled, legacy config `v1alpha1`).
-That host is outside the tested CLI contract, so the launcher skips integration and still opens games.
-An inactive or unreachable compatible service is also nonfatal. A running game's environment
-cannot be changed by opening its bundle again.
+The app and extension versions are reported separately. Installation detection reads
+`Contents/Info.plist` (and the dext's plist) directly instead of `Bundle(url:)`: Foundation
+caches bundle metadata by path, and an app replaced in place by the updater would otherwise keep
+reporting the old version until process restart. An inactive or unreachable compatible service
+is also nonfatal. A running game's environment cannot be changed by opening its bundle again.
+
+## OJD auto-updater (`Core/GameLauncher/OJDUpdater.swift`)
+
+The verification Mac originally ran `0.6.0-alpha.1`, outside the bridge's 0.9 CLI contract, so
+`GameLauncherModel.scanGames()` now upgrades an outdated install in place before reporting status
+(statusText only; one automatic attempt per model lifetime; skipped while a game is launching).
+A missing install is left alone, and a newer family (e.g. `0.10`) is never downgraded — only a
+present, numerically older version triggers the update. `OJDUpdater.forceUpdate` reinstalls
+regardless; `updateIfNeeded` is the no-op-when-current variant used by the model.
+
+- Version discovery: constants at the top (`pinnedVersion = 0.9.3`, GitLab project path, DMG
+  permalink template). The GitLab releases API is queried for the newest tag of the pinned `0.9`
+  family (≥ pinned); any network/parse failure falls back to the pinned constants. Bump
+  `pinnedVersion` when the bridge contract moves to a new release or family.
+- Download: URLSession download task modeled on `Core/XHapticsInstaller`'s fetchers — byte-level
+  progress (200 ms throttle), streamed to disk, https-only redirects, 3 attempts, atomic move.
+  The archive lands in `~/Library/Application Support/MacHapticsStation/ojd-update/` (never in
+  git) and is reused across retries; it is validated by expected size (HEAD request) and the
+  512-byte UDIF `koly` trailer.
+- Install: quit the running app (`osascript -e 'quit app "OpenJoystickDriver"'`, 8 s grace, then
+  TERM/KILL fallback — no-op when nothing runs); move the old app to a dated backup under
+  `~/Library/Application Support/MacHapticsStation/ojd-backup/`; `hdiutil attach -nobrowse
+  -readonly -plist`; `ditto` the new app to `/Applications` (preserves symlinks, xattrs and the
+  code signature); `codesign --verify`; `hdiutil detach`. Any failure after the backup restores
+  the previous version, so the user is never left without an install. `~/Library/Application
+  Support/OpenJoystickDriver/` is never touched — the new app manages its own configuration.
+- DriverKit approval is never bypassed. When the registered Xbox USB dext build does not match
+  the newly bundled one, the outcome's status names where to approve: 系统设置 → 通用 → 登录项与扩展
+  （或 隐私与安全性 → 系统扩展）. The virtual gamepad itself is user-space and needs no approval.
+
+### Verification (2026-12-29, real run on this Mac)
+
+- Real update via a /tmp CLI harness built from the GameLauncher sources: `/Applications/
+  OpenJoystickDriver.app` went `0.6.0-alpha.1` → `0.9.3` in ~11.0 s total (API+HEAD ~2.8 s,
+  17.4 MB download ~2.1 s, mount ~2.6 s, ditto+codesign ~3.3 s, verify ~0.6 s). Backup:
+  `~/Library/Application Support/MacHapticsStation/ojd-backup/OpenJoystickDriver-0.6.0-alpha.1-
+  2026-12-29-192212.app`. Post-install detection: version `0.9.3`, bridge `compatible = true`.
+- Dext: the registered `com.openjoystickdriver.XboxUSBDevice` moved `0.6.0-alpha.1/1.19.64` →
+  `0.9.3/1.45.64` `[activated enabled]` on the new app's first launch without any manual
+  approval (same-team upgrade of an already-approved extension), so no owner action was needed;
+  the updater still surfaces the System Settings hint whenever a re-approval would be required.
+- Live bridge against the running 0.9.3 service: `virtual show` answers (`v1alpha7` envelope;
+  personas SDLCompatible/Generic/GameControllerCompatible/InControlCompatible/
+  DualSenseCompatible) and `profile list` answers (one existing global, inactive
+  "Flydigi APEX 6" profile for controller `37D7:2502`). Launch path verified end-to-end with
+  Chess: `prepareLaunch` (correctly reports no virtual pads while no controller is attached),
+  foreground `NSWorkspace.openApplication` with the prepared environment (com.apple.Chess
+  launched, pid observed), then `profileStatus` after launch (nil — no app-scoped profile,
+  as none is configured; the global APEX 6 profile is inactive and must be enabled in OJD
+  itself, which the launcher never changes).
+- The APEX 6 itself was NOT enumerable during verification: no `0x37D7` device on the USB bus
+  (only hubs, EarPods, a mouse, a keyboard and a capture card), and the paired "Flydigi Dinput"
+  Bluetooth entry was disconnected and unreachable (`IOBluetoothDevice.openConnection` page
+  timeout). Virtual-device state for the pad could therefore not be exercised; with the pad
+  attached and powered, `virtual show` will list it and `prepareLaunch` will pass its SDL
+  mapping to games.
+
 
 ## Deferred upstream features
 

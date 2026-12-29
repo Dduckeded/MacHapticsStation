@@ -12,6 +12,10 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
     private var settingKeys: [String: String] = [:]
     private var scanAgain = false
     private var statusRevision = 0
+    /// One automatic update attempt per model lifetime so a failed download is not retried on every scan.
+    private var ojdUpdateAttempted = false
+    /// Appended to the scan status after an update ran (result and any approval hint).
+    private var ojdUpdateNote: String?
 
     init(store: LauncherSettingsStore = LauncherSettingsStore()) {
         self.store = store
@@ -72,12 +76,19 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
                 return (entries, keys)
             }.value
             let installation = await probe.value
+            var currentInstallation = installation
+            // An outdated installed OJD is upgraded in place before the scan reports its status.
+            if let revision, !ojdUpdateAttempted, OJDUpdater.updateNeeded(on: installation) {
+                ojdUpdateAttempted = true
+                currentInstallation = (await updateOJDIfNeeded(revision)) ?? installation
+            }
             settingKeys = keys
             // Read after discovery so an option saved during the scan isn't replaced by old state.
             settings = await store.snapshot()
             games = entries
             if let revision {
-                finishStatus(join(["找到 \(entries.count) 款游戏", installation.status] + settings.errors), revision)
+                finishStatus(join(["找到 \(entries.count) 款游戏", currentInstallation.status, ojdUpdateNote]
+                    .compactMap { $0 } + settings.errors), revision)
             }
         } while scanAgain && !Task.isCancelled
     }
@@ -165,10 +176,37 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         let preparation: OJDBridge.LaunchPreparation
     }
 
+    /// Upgrades an outdated installed OJD so the bridge can use its 0.9 CLI contract, then
+    /// re-detects the installation. Only statusText is touched; failures are nonfatal.
+    private func updateOJDIfNeeded(_ revision: Int) async -> OJDBridge.Installation? {
+        updateStatus("OJD 版本过旧，正在更新…", revision)
+        do {
+            let outcome = try await Task.detached(priority: .utility) {
+                try await OJDUpdater.updateIfNeeded { progress in
+                    Task { @MainActor in self.updateStatus(progress.message, revision) }
+                }
+            }.value
+            guard let outcome else { return nil }
+            ojdUpdateNote = outcome.status
+            updateStatus(outcome.status, revision)
+            return await Task.detached(priority: .utility) { OJDBridge.installation() }.value
+        } catch {
+            let note = "OJD 更新失败：\(error.localizedDescription)"
+            ojdUpdateNote = note
+            updateStatus("\(note)；仍可正常启动游戏", revision)
+            return nil
+        }
+    }
+
     private func beginStatus(_ message: String) -> Int {
         statusRevision += 1
         statusText = message
         return statusRevision
+    }
+
+    /// Replaces the status of an in-flight operation without invalidating other revisions.
+    private func updateStatus(_ message: String, _ revision: Int) {
+        if revision == statusRevision { statusText = message }
     }
 
     private func finishStatus(_ message: String, _ revision: Int) {

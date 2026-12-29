@@ -46,13 +46,19 @@ enum OJDBridge {
     }
 
     static func installation() -> Installation {
-        let app = Bundle(url: appURL)
-        let version = app?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let executable = app?.executableURL.flatMap {
-            FileManager.default.isExecutableFile(atPath: $0.path) ? $0 : nil
-        }
+        // Read the plists directly instead of Bundle(url:): Foundation caches bundle metadata
+        // by path, so an app replaced in place by OJDUpdater would keep reporting the old
+        // version until the process restarts.
+        let info = plist(at: appURL.appending(path: "Contents/Info.plist"))
+        let version = info?["CFBundleShortVersionString"] as? String
+        let executable = (info?["CFBundleExecutable"] as? String).map { name -> URL? in
+            let url = appURL.appending(path: "Contents/MacOS/\(name)")
+            return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+        } ?? nil
         let dext = appURL.appending(path: "Contents/Library/SystemExtensions/\(dextID).dext")
-        let embeddedBuild = Bundle(url: dext)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        // Dexts ship as flat bundles (Info.plist at the root); accept the nested layout too.
+        let embeddedBuild = (plist(at: dext.appending(path: "Info.plist"))
+            ?? plist(at: dext.appending(path: "Contents/Info.plist")))?["CFBundleVersion"] as? String
 
         // Inspect the active registration, not just the version bundled in /Applications.
         let result = try? LauncherCommand.run("/usr/bin/systemextensionsctl", ["list"])
@@ -73,6 +79,13 @@ enum OJDBridge {
         }
         return Installation(version: version, executable: executable, extensionVersion: registered?.0,
                             extensionBuild: registered?.1, bundledExtensionBuild: embeddedBuild)
+    }
+
+    private static func plist(at url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url),
+              let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return dictionary
     }
 
     /// OJD's `virtual launch` combines the attached personas' SDL mappings with the per-app
