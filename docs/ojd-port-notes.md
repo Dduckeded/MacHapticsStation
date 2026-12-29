@@ -23,7 +23,9 @@ No code from the installed legacy app was copied.
   are stored only under `~/Library/Application Support/MacHapticsStation/launcher/`.
 - Virtual personas recognized through the host: `SDLCompatible`, `Generic`,
   `GameControllerCompatible`, `InControlCompatible` (DualShock 4), and `DualSenseCompatible`.
-  The launcher consumes the live mapping and never changes the selected persona.
+  Per-game persona selection is supported: non-automatic backends apply `ojd virtual set`
+  before the game opens and `.auto` resets to OJD's automatic selection; overrides Station
+  applied itself are recorded so `.auto` never clears a persona the user set in OJD directly.
 - Foreground per-app profiles: games start through async `NSWorkspace` with normal foreground
   activation. OJD itself matches already-enabled app-scoped profiles to the frontmost app.
   The bridge distinguishes enabled app-scoped profiles from inactive ones.
