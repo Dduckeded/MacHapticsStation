@@ -22,24 +22,11 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
     }
 
     var optionGroups: [LauncherOptionGroup] {
-        var groups = [LauncherOptionGroup(id: "ojd-mapping", title: "OpenJoystickDriver", options: [
+        [LauncherOptionGroup(id: "ojd-mapping", title: "OpenJoystickDriver", options: [
             LauncherOption(id: "ojd.mapping", title: "启动时传入虚拟手柄映射",
                 tooltip: "从运行中的 OJD 读取虚拟手柄的 SDL 映射。关闭后不会更改 OJD 本身的状态。",
                 choices: ["开启", "关闭"], selected: settings.preferences.useOJDMappings ? "开启" : "关闭")
         ])]
-        var shown = Set<String>()
-        let options: [LauncherOption] = games.compactMap { game in
-            guard let key = settingKeys[game.id], shown.insert(key).inserted else { return nil }
-            return LauncherOption(id: "ojd.sdl:\(key)", title: game.name,
-                tooltip: "选择游戏的 SDL 输入后端。使用 Apple GameController 可能影响其他控制器；仅在启动新进程并传入虚拟手柄映射时生效。",
-                choices: ["默认", "Apple GameController"],
-                selected: settings.ojd.launchSettings[key]?.sdlGameControllerBackend == true
-                    ? "Apple GameController" : "默认")
-        }
-        if !options.isEmpty {
-            groups.append(LauncherOptionGroup(id: "ojd-sdl", title: "各游戏的 SDL 输入后端", options: options))
-        }
-        return groups
     }
 
     func scanGames() async {
@@ -85,7 +72,13 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
             settingKeys = keys
             // Read after discovery so an option saved during the scan isn't replaced by old state.
             settings = await store.snapshot()
-            games = entries
+            let backends = settings.preferences.inputBackends
+            games = entries.map { entry in
+                guard let key = keys[entry.id], let backend = backends[key] else { return entry }
+                var updated = entry
+                updated.inputBackend = backend
+                return updated
+            }
             if let revision {
                 finishStatus(join(["找到 \(entries.count) 款游戏", currentInstallation.status, ojdUpdateNote]
                     .compactMap { $0 } + settings.errors), revision)
@@ -99,20 +92,8 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         defer { launchingGameID = nil }
         let revision = beginStatus("正在启动 \(game.name)")
         let snapshot = await store.snapshot()
-        let bundleURL = game.bundleURL
-        let context = await Task.detached(priority: .userInitiated) {
-            guard let bundle = LaunchableGameScanner.launchableBundle(at: bundleURL) else { return nil as LaunchContext? }
-            let key = LaunchableGameScanner.launchSettingKey(for: bundle)
-            let setting = snapshot.ojd.launchSettings[key] ?? .init()
-            return LaunchContext(
-                url: bundle.bundleURL, appID: bundle.bundleIdentifier,
-                arguments: setting.arguments,
-                preparation: OJDBridge.prepareLaunch(environment: setting.environment,
-                    gameControllerBackend: setting.sdlGameControllerBackend,
-                    useOJD: snapshot.preferences.useOJDMappings)
-            )
-        }.value
-        guard let context else {
+        guard let context = await Self.launchContext(for: game.bundleURL, backend: game.inputBackend,
+                                                     snapshot: snapshot) else {
             finishStatus("无法启动 \(game.name)：游戏应用已移除或不可执行", revision)
             return
         }
@@ -124,19 +105,24 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         }
         if !wasRunning {
             configuration.arguments = context.arguments
-            configuration.environment = context.preparation.environment
+            configuration.environment = context.environment
         }
         do {
             let running = try await NSWorkspace.shared.openApplication(at: context.url, configuration: configuration)
+            // `.off` skips every injection step: no virtual mapping environment, no OJD profile
+            // lookup — the app is simply opened plainly.
+            guard let preparation = context.preparation else {
+                finishStatus(join(["已打开 \(game.name)", "未注入虚拟手柄"] + snapshot.errors), revision)
+                return
+            }
             let appID = running.bundleIdentifier ?? context.appID
-            let installation = context.preparation.installation
             let profile = await Task.detached(priority: .utility) {
-                OJDBridge.profileStatus(for: appID, on: installation)
+                OJDBridge.profileStatus(for: appID, on: preparation.installation)
             }.value
-            let runningNote = wasRunning && (!context.arguments.isEmpty || !context.preparation.environment.isEmpty)
+            let runningNote = wasRunning && (!context.arguments.isEmpty || !context.environment.isEmpty)
                 ? "游戏已在运行；启动参数和映射仅在重新启动游戏后生效" : nil
-            finishStatus(join(["已打开 \(game.name)", installation.status,
-                               runningNote ?? context.preparation.status, profile].compactMap { $0 }
+            finishStatus(join(["已打开 \(game.name)", preparation.installation.status,
+                               runningNote ?? preparation.status, profile].compactMap { $0 }
                               + snapshot.errors), revision)
         } catch {
             finishStatus("无法启动 \(game.name)：\(error.localizedDescription)", revision)
@@ -148,13 +134,35 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         do {
             if key == "ojd.mapping", ["开启", "关闭"].contains(value) {
                 settings = try await store.setMappingEnabled(value == "开启")
-            } else if key.hasPrefix("ojd.sdl:"), ["默认", "Apple GameController"].contains(value) {
-                let app = String(key.dropFirst("ojd.sdl:".count))
-                guard settingKeys.values.contains(app) else { return }
-                settings = try await store.setGameControllerBackend(value == "Apple GameController", for: app)
             }
         } catch {
             finishStatus("无法保存启动设置：\(error.localizedDescription)", revision)
+        }
+    }
+
+    func setInputBackend(_ backend: GameInputBackend, for game: GameEntry) async {
+        let revision = statusRevision
+        let bundleURL = game.bundleURL
+        // The scan caches the key; fall back to resolving it from the bundle for unscanned entries.
+        var key = settingKeys[game.id]
+        if key == nil {
+            key = await Task.detached(priority: .userInitiated) {
+                LaunchableGameScanner.launchableBundle(at: bundleURL)
+                    .map { LaunchableGameScanner.launchSettingKey(for: $0) }
+            }.value
+        }
+        guard let key else {
+            finishStatus("无法保存 \(game.name) 的输入后端：游戏应用已移除或不可执行", revision)
+            return
+        }
+        do {
+            settings = try await store.setInputBackend(backend, for: key)
+            settingKeys[game.id] = key
+            if let index = games.firstIndex(where: { $0.id == game.id }) {
+                games[index].inputBackend = backend
+            }
+        } catch {
+            finishStatus("无法保存输入后端设置：\(error.localizedDescription)", revision)
         }
     }
 
@@ -169,11 +177,40 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         await scanGames()
     }
 
-    private struct LaunchContext: Sendable {
+    struct LaunchContext: Sendable {
         let url: URL
         let appID: String?
         let arguments: [String]
-        let preparation: OJDBridge.LaunchPreparation
+        let environment: [String: String]
+        /// nil when the game's backend is `.off`: no virtual mapping environment is prepared.
+        let preparation: OJDBridge.LaunchPreparation?
+    }
+
+    /// Resolves everything needed to open a game: OJD launch arguments/environment and the
+    /// virtual gamepad preparation. `.gameController` and `.sdl` run the OJD mapping path
+    /// (differing only in the SDL backend hints); `.off` skips OJD entirely and opens the
+    /// app plainly. Separate from `launch(_:)` so the branching can be exercised without
+    /// opening anything.
+    nonisolated static func launchContext(for bundleURL: URL, backend: GameInputBackend,
+                                          snapshot: LauncherSettingsStore.Snapshot) async -> LaunchContext? {
+        await Task.detached(priority: .userInitiated) {
+            guard let bundle = LaunchableGameScanner.launchableBundle(at: bundleURL) else { return nil }
+            guard backend != .off else {
+                return LaunchContext(url: bundle.bundleURL, appID: bundle.bundleIdentifier,
+                                     arguments: [], environment: [:], preparation: nil)
+            }
+            let key = LaunchableGameScanner.launchSettingKey(for: bundle)
+            let setting = snapshot.ojd.launchSettings[key] ?? .init()
+            let preparation = OJDBridge.prepareLaunch(environment: setting.environment,
+                gameControllerBackend: backend == .sdl,
+                useOJD: snapshot.preferences.useOJDMappings)
+            return LaunchContext(
+                url: bundle.bundleURL, appID: bundle.bundleIdentifier,
+                arguments: setting.arguments,
+                environment: preparation.environment,
+                preparation: preparation
+            )
+        }.value
     }
 
     /// Upgrades an outdated installed OJD so the bridge can use its 0.9 CLI contract, then

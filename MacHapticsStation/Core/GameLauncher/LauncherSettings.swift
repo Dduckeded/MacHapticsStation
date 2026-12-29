@@ -59,6 +59,9 @@ actor LauncherSettingsStore {
     struct Preferences: Codable, Sendable {
         var useOJDMappings = true
         var manualGames: [LaunchableGameScanner.ManualGame] = []
+        /// Per-game virtual gamepad backend, keyed by OJD's launch setting key (bundle ID or
+        /// resolved executable path). A missing key means the default, `.gameController`.
+        var inputBackends: [String: GameInputBackend] = [:]
 
         init() {}
 
@@ -66,6 +69,7 @@ actor LauncherSettingsStore {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             useOJDMappings = try values.decodeIfPresent(Bool.self, forKey: .useOJDMappings) ?? true
             manualGames = try values.decodeIfPresent([LaunchableGameScanner.ManualGame].self, forKey: .manualGames) ?? []
+            inputBackends = try values.decodeIfPresent([String: GameInputBackend].self, forKey: .inputBackends) ?? [:]
         }
     }
 
@@ -113,6 +117,22 @@ actor LauncherSettingsStore {
         document["launchSettings"] = settings
         let data = try PropertyListSerialization.data(fromPropertyList: document, format: .xml, options: 0)
         try write(data, named: "Settings.plist")
+        return snapshot()
+    }
+
+    /// Persists a game's input backend in Station's own Launcher.plist. `.sdl` and
+    /// `.gameController` are also mirrored into OJD's `sdlGameControllerBackend` (via
+    /// `setGameControllerBackend`) so OJD itself behaves consistently; `.off` is Station-only
+    /// and never touches OJD's settings.
+    func setInputBackend(_ backend: GameInputBackend, for key: String) throws -> Snapshot {
+        var current = try preferences()
+        current.inputBackends[key] = backend
+        try writePreferences(current)
+        switch backend {
+        case .sdl: _ = try setGameControllerBackend(true, for: key)
+        case .gameController: _ = try setGameControllerBackend(false, for: key)
+        case .off: break
+        }
         return snapshot()
     }
 
