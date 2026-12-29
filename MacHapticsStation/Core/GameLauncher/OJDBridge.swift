@@ -2,8 +2,10 @@
 // Copyright (c) 2026 OpenJoystickDriver contributors. MIT; see Vendor/OJD/LICENSE-MIT.
 import Foundation
 
-/// Uses the signed OJD host's read-only CLI commands. The CLI talks to the service on its
-/// Unix RPC socket; the service (not this app) owns virtual HID and the optional Xbox USB dext.
+/// Talks to the signed OJD host's CLI. The CLI talks to the service on its Unix RPC socket; the
+/// service (not this app) owns virtual HID and the optional Xbox USB dext. Reads use the
+/// read-only commands; the per-game persona choice is applied with `virtual set`/`virtual
+/// reset`, which OJD persists per controller model in its own support directory.
 enum OJDBridge {
     static let sourceVersion = "0.9.3"
     private static let appURL = URL(fileURLWithPath: "/Applications/OpenJoystickDriver.app")
@@ -43,6 +45,15 @@ enum OJDBridge {
         let installation: Installation
         var environment: [String: String]
         var status: String?
+        /// Persona changes applied (or attempted) on the connected controllers before the game
+        /// opens; nil when OJD interaction is disabled or the installation is incompatible.
+        var personaApplication: PersonaApplication?
+        /// The SDL Apple GameController backend hint the live personas call for, mirrored into
+        /// OJD's per-app launch setting so `ojd virtual launch` behaves like a Station launch.
+        var sdlGameControllerBackend: Bool?
+        /// Status note about the serving persona — for `.auto`, OJD's current detection result
+        /// (e.g. "自动 → Steam/SDL（Xbox Wireless Controller）").
+        var personaNote: String?
     }
 
     static func installation() -> Installation {
@@ -91,12 +102,26 @@ enum OJDBridge {
     /// OJD's `virtual launch` combines the attached personas' SDL mappings with the per-app
     /// launch environment. Use the same mapping data with NSWorkspace instead of spawning the
     /// game executable directly (bundles may need normal Launch Services activation).
-    static func prepareLaunch(environment: [String: String], gameControllerBackend: Bool,
+    ///
+    /// The game's backend choice is applied first: a persona backend is set on every connected
+    /// controller (`ojd virtual set`, persisted by OJD per controller model), while `.auto`
+    /// forces nothing and only clears overrides Station itself applied earlier. The SDL
+    /// GameController backend hints then follow the persona that actually serves the controller,
+    /// not the menu choice. With `useOJD` off nothing is changed on OJD itself.
+    static func prepareLaunch(environment: [String: String], backend: GameInputBackend,
+                              recordedOverrides: [String: String] = [:],
                               useOJD: Bool, on installation: Installation = OJDBridge.installation()) -> LaunchPreparation {
         var preparation = LaunchPreparation(installation: installation, environment: environment)
         guard useOJD, installation.compatible else { return preparation }
         do {
-            let report: VirtualReport = try readCLI(["virtual", "show"], on: installation)
+            let initial: VirtualReport = try readCLI(["virtual", "show"], on: installation)
+            let application = applyPersona(backend, report: initial,
+                                           recordedOverrides: recordedOverrides, on: installation)
+            preparation.personaApplication = application
+            // A persona change replaces the virtual device, so read the live state again.
+            let report: VirtualReport = application.changed
+                ? try readCLI(["virtual", "show"], on: installation) : initial
+            preparation.personaNote = personaNote(for: backend, report: report, application: application)
             let handles = report.profiles.compactMap { persona in
                 report.controllers.first { $0.profile == persona && $0.sdl != nil }?.sdl
             }
@@ -104,6 +129,10 @@ enum OJDBridge {
                 preparation.status = "OJD 未报告可用的虚拟手柄"
                 return preparation
             }
+            let gameControllerBackend = report.controllers.contains {
+                $0.profile == Self.gameControllerCompatiblePersona
+            }
+            preparation.sdlGameControllerBackend = gameControllerBackend
             preparation.environment = launchEnvironment(
                 base: environment, mappingLines: handles.map(\.mapping),
                 gameControllerBackend: gameControllerBackend
@@ -115,6 +144,206 @@ enum OJDBridge {
             preparation.status = "无法读取 OJD 虚拟手柄；游戏仍可启动"
         }
         return preparation
+    }
+
+    // MARK: - Virtual gamepad personas
+
+    /// The persona OJD publishes for Apple Game Controller games (`virtual show`'s `profile`
+    /// raw value). It is the one persona SDL games cannot read with their default hints.
+    static let gameControllerCompatiblePersona = "GameControllerCompatible"
+
+    /// OJD 0.9.3's persona identifiers, as `ojd virtual set` accepts them (lowercase
+    /// kebab-case). `.auto` forces no persona; `.off` never reaches OJD at all.
+    static func personaIdentifier(for backend: GameInputBackend) -> String? {
+        switch backend {
+        case .steamSdl: return "sdl-compatible"
+        case .genericHid: return "generic"
+        case .appleGameController: return "game-controller-compatible"
+        case .legacyUnity: return "in-control-compatible"
+        case .dualSense: return "dual-sense-compatible"
+        case .auto, .off: return nil
+        }
+    }
+
+    /// Short Simplified-Chinese label for a persona raw value as `virtual show` reports it
+    /// (`SDLCompatible`, …), naming the device identity the persona publishes.
+    static func personaLabel(forRawValue rawValue: String) -> String {
+        switch rawValue {
+        case "SDLCompatible": return "Steam/SDL（Xbox Wireless Controller）"
+        case "Generic": return "通用 HID 游戏手柄"
+        case "GameControllerCompatible": return "GameController（Xbox Wireless Controller）"
+        case "InControlCompatible": return "旧 Unity（DualShock 4）"
+        case "DualSenseCompatible": return "DualSense"
+        default: return rawValue
+        }
+    }
+
+    /// The persona's raw value as `virtual show` reports it in `profile`/`override`
+    /// (`SDLCompatible`, …), for the identifier `virtual set` accepts (`sdl-compatible`, …).
+    /// The recorded-override bookkeeping stores this form so it compares equal to live state.
+    static func personaRawValue(forIdentifier identifier: String) -> String {
+        switch identifier {
+        case "sdl-compatible": return "SDLCompatible"
+        case "generic": return "Generic"
+        case "game-controller-compatible": return "GameControllerCompatible"
+        case "in-control-compatible": return "InControlCompatible"
+        case "dual-sense-compatible": return "DualSenseCompatible"
+        default: return identifier
+        }
+    }
+
+    /// One persona override change to make through OJD's CLI.
+    struct PersonaOperation: Sendable {
+        enum Kind: Sendable { case set, reset }
+        let kind: Kind
+        /// Session token (`E-…`) passed to `ojd virtual set/reset` as the CONTROLLER argument.
+        let controllerID: String
+        let controllerName: String
+        /// `vvvv-pppp` model key the override applies to (OJD's persona file naming).
+        let modelKey: String
+        /// OJD persona identifier to set; nil for a reset back to automatic selection.
+        let persona: String?
+    }
+
+    /// A connected controller whose override Station did not apply — the user's own OJD choice.
+    struct UserPersonaOverride: Sendable {
+        let controllerName: String
+        let modelKey: String
+        let persona: String
+    }
+
+    /// The persona changes one launch needs, decided from a `virtual show` report. Pure, so the
+    /// decision can be exercised without a connected controller or a running service.
+    struct PersonaPlan: Sendable {
+        var operations: [PersonaOperation] = []
+        var userOverrides: [UserPersonaOverride] = []
+        /// Recorded overrides that no longer match live state and should be forgotten.
+        var staleModelKeys: [String] = []
+    }
+
+    /// Decides the persona override changes for one launch. A persona backend is set on every
+    /// connected controller. `.auto` clears only overrides Station itself applied earlier
+    /// (those in `recordedOverrides` that still match live state); a persona the user chose in
+    /// OJD's own interface stays untouched. `.off` is handled before this point.
+    static func planPersona(_ backend: GameInputBackend, report: VirtualReport,
+                            recordedOverrides: [String: String]) -> PersonaPlan {
+        var plan = PersonaPlan()
+        guard let persona = personaIdentifier(for: backend) else {
+            for controller in report.controllers {
+                guard let modelKey = controller.modelKey else { continue }
+                let recorded = recordedOverrides[modelKey]
+                if let override = controller.personaOverride {
+                    if recorded == override, let id = controller.id {
+                        plan.operations.append(PersonaOperation(
+                            kind: .reset, controllerID: id,
+                            controllerName: controller.name ?? id, modelKey: modelKey, persona: nil))
+                    } else {
+                        // Not ours (or no ID to reset it with): the user's own OJD choice.
+                        plan.userOverrides.append(UserPersonaOverride(
+                            controllerName: controller.name ?? modelKey,
+                            modelKey: modelKey, persona: override))
+                        if recorded != nil { plan.staleModelKeys.append(modelKey) }
+                    }
+                } else if recorded != nil {
+                    plan.staleModelKeys.append(modelKey)
+                }
+            }
+            return plan
+        }
+        for controller in report.controllers {
+            guard let id = controller.id, let modelKey = controller.modelKey else { continue }
+            plan.operations.append(PersonaOperation(
+                kind: .set, controllerID: id,
+                controllerName: controller.name ?? id, modelKey: modelKey, persona: persona))
+        }
+        return plan
+    }
+
+    /// The outcome of applying a launch's persona plan through OJD's CLI.
+    struct PersonaApplication: Sendable {
+        struct Change: Sendable {
+            let controllerName: String
+            let modelKey: String
+            /// Persona identifier asked for; nil for a reset to automatic selection.
+            let persona: String?
+            /// Persona serving the controller after the change; nil when none does.
+            let live: String?
+            /// "automatic", "override" or "automaticAfterRejecting", as OJD reports it.
+            let source: String?
+        }
+        var changes: [Change] = []
+        var userOverrides: [UserPersonaOverride] = []
+        var staleModelKeys: [String] = []
+        var failures: [String] = []
+
+        var changed: Bool { !changes.isEmpty }
+        /// Per-model overrides Station applied, for recording in Launcher.plist — in OJD's raw
+        /// form (`DualSenseCompatible`), so it compares equal to `virtual show`'s `override`.
+        var appliedOverrides: [String: String] {
+            changes.reduce(into: [:]) { result, change in
+                if let persona = change.persona {
+                    result[change.modelKey] = OJDBridge.personaRawValue(forIdentifier: persona)
+                }
+            }
+        }
+        /// Model keys whose Station-applied override is gone (reset to automatic).
+        var resetModelKeys: [String] {
+            changes.filter { $0.persona == nil }.map(\.modelKey)
+        }
+    }
+
+    /// Applies the launch's persona choice to every connected controller through OJD's CLI.
+    /// `virtual set`/`virtual reset` persist the choice per controller model in OJD's own
+    /// support directory, which is why `.auto` launches reset what Station set earlier.
+    static func applyPersona(_ backend: GameInputBackend, report: VirtualReport,
+                              recordedOverrides: [String: String],
+                              on installation: Installation) -> PersonaApplication {
+        let plan = planPersona(backend, report: report, recordedOverrides: recordedOverrides)
+        var application = PersonaApplication()
+        application.userOverrides = plan.userOverrides
+        application.staleModelKeys = plan.staleModelKeys
+        for operation in plan.operations {
+            let arguments: [String]
+            switch operation.kind {
+            case .set: arguments = ["virtual", "set", operation.persona ?? "", operation.controllerID]
+            case .reset: arguments = ["virtual", "reset", operation.controllerID, "--force"]
+            }
+            do {
+                // `--force` skips reset's confirmation; `--no-input` alone would fail it.
+                let reply: VirtualChangeReport = try readCLI(arguments, timeout: 5, on: installation)
+                application.changes.append(PersonaApplication.Change(
+                    controllerName: operation.controllerName, modelKey: operation.modelKey,
+                    persona: operation.persona, live: reply.live, source: reply.source))
+            } catch {
+                application.failures.append("无法为\(operation.controllerName)设置虚拟手柄")
+            }
+        }
+        return application
+    }
+
+    /// Builds the status note about the persona serving the connected controllers: for `.auto`,
+    /// OJD's current detection result; for a chosen persona, only the surprises (a persona the
+    /// controller cannot serve, so automatic selection ran instead).
+    private static func personaNote(for backend: GameInputBackend, report: VirtualReport,
+                                    application: PersonaApplication) -> String? {
+        if !application.failures.isEmpty { return application.failures.joined(separator: "；") }
+        let notes = report.controllers.compactMap { controller -> String? in
+            let name = controller.name ?? "手柄"
+            guard let profile = controller.profile, controller.unavailable != true else { return nil }
+            if backend != .auto {
+                guard controller.source == "automaticAfterRejecting" else { return nil }
+                return "\(name) 不支持所选虚拟手柄，已自动改用 \(personaLabel(forRawValue: profile))"
+            }
+            switch controller.source {
+            case "override":
+                return "\(personaLabel(forRawValue: profile))（OJD 中手动设置）"
+            case "automaticAfterRejecting":
+                return "自动 → \(personaLabel(forRawValue: profile))（手柄不支持原设置）"
+            default:
+                return "自动 → \(personaLabel(forRawValue: profile))"
+            }
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: "；")
     }
 
     /// Foregrounding the game makes OJD route a previously activated application-scoped profile.
@@ -155,17 +384,52 @@ enum OJDBridge {
         return environment
     }
 
-    private struct VirtualReport: Decodable {
-        struct Controller: Decodable {
-            struct SDL: Decodable {
+    /// `ojd virtual show --json`'s payload. Internal (not private) so the /tmp CLI harness and
+    /// tests can synthesize reports for `planPersona` without a connected controller.
+    struct VirtualReport: Decodable, Sendable {
+        struct Controller: Decodable, Sendable {
+            struct SDL: Decodable, Sendable {
                 let mapping: String
                 let worksWithDefaultSDLHints: Bool
             }
+            /// Session token (`E-…`); a valid CONTROLLER argument for `virtual set`/`reset`.
+            let id: String?
+            let name: String?
+            let vendorID: Int?
+            let productID: Int?
+            /// The persona serving the controller — with no override, OJD's automatic
+            /// detection result.
             let profile: String?
+            /// "automatic", "override" or "automaticAfterRejecting".
+            let source: String?
+            /// The stored override persona, when one is in effect.
+            let personaOverride: String?
+            let overrideScope: String?
+            let unavailable: Bool?
             let sdl: SDL?
+
+            private enum CodingKeys: String, CodingKey {
+                case id, name, vendorID, productID, profile, source
+                case personaOverride = "override"
+                case overrideScope, unavailable, sdl
+            }
+
+            /// `vvvv-pppp` model key matching OJD's persona file naming.
+            var modelKey: String? {
+                guard let vendorID, let productID else { return nil }
+                return String(format: "%04x-%04x", vendorID, productID)
+            }
         }
         let controllers: [Controller]
         let profiles: [String]
+    }
+
+    /// `ojd virtual set`/`reset --json`'s payload.
+    private struct VirtualChangeReport: Decodable {
+        let controller: String?
+        let requested: String?
+        let live: String?
+        let source: String?
     }
 
     private struct ProfileList: Decodable {
@@ -192,7 +456,8 @@ enum OJDBridge {
 
     private enum BridgeError: Error { case unavailable, unexpectedReply }
 
-    private static func readCLI<T: Decodable>(_ args: [String], on installation: Installation) throws -> T {
+    private static func readCLI<T: Decodable>(_ args: [String], timeout: Int = 2,
+                                              on installation: Installation) throws -> T {
         guard let executable = installation.executable else { throw BridgeError.unavailable }
         let manager = FileManager.default
         let temporary = manager.temporaryDirectory.appending(path: "mhs-ojd-\(UUID().uuidString)")
@@ -204,7 +469,9 @@ enum OJDBridge {
         // Use our own temporary link instead of installing one to PATH or starting the host UI.
         let cli = temporary.appending(path: "ojd")
         try manager.createSymbolicLink(at: cli, withDestinationURL: executable)
-        let result = try LauncherCommand.run(cli.path, args + ["--json", "--no-input", "--timeout", "2"])
+        // `virtual set`/`reset` wait for the service to swap the virtual device; give them the
+        // 5 s the CLI itself uses as its default for those commands.
+        let result = try LauncherCommand.run(cli.path, args + ["--json", "--no-input", "--timeout", String(timeout)])
         guard result.status == 0 else { throw BridgeError.unavailable }
         let reply = try JSONDecoder().decode(CLIReply<T>.self, from: result.output)
         guard reply.apiVersion == LauncherOJDSettings.apiVersion else { throw BridgeError.unexpectedReply }

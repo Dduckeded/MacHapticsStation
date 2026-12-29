@@ -60,16 +60,36 @@ actor LauncherSettingsStore {
         var useOJDMappings = true
         var manualGames: [LaunchableGameScanner.ManualGame] = []
         /// Per-game virtual gamepad backend, keyed by OJD's launch setting key (bundle ID or
-        /// resolved executable path). A missing key means the default, `.gameController`.
+        /// resolved executable path). A missing key means the default, `.auto`.
         var inputBackends: [String: GameInputBackend] = [:]
+        /// Persona overrides Station applied to OJD per controller model (`vvvv-pppp` → OJD
+        /// persona raw value, e.g. "DualSenseCompatible"), so a later `.auto` launch clears
+        /// exactly its own choices and never one the user set in OJD itself.
+        var appliedPersonaOverrides: [String: String] = [:]
 
         init() {}
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             useOJDMappings = try values.decodeIfPresent(Bool.self, forKey: .useOJDMappings) ?? true
-            manualGames = try values.decodeIfPresent([LaunchableGameScanner.ManualGame].self, forKey: .manualGames) ?? []
-            inputBackends = try values.decodeIfPresent([String: GameInputBackend].self, forKey: .inputBackends) ?? [:]
+            manualGames = try values.decodeIfPresent([LaunchableGameScanner.ManualGame].self,
+                                                     forKey: .manualGames) ?? []
+            // Decode as raw strings so the pre-persona values ("sdl", "gameController")
+            // migrate through `GameInputBackend.migratedRawValue` instead of failing the
+            // whole preferences file.
+            let rawBackends = try values.decodeIfPresent([String: String].self, forKey: .inputBackends) ?? [:]
+            inputBackends = rawBackends.mapValues(Self.migrate)
+            appliedPersonaOverrides = try values.decodeIfPresent([String: String].self,
+                                                                 forKey: .appliedPersonaOverrides) ?? [:]
+        }
+
+        /// Maps a persisted raw value to a backend, migrating the pre-persona encoding
+        /// ("sdl" → `.steamSdl`, "gameController" → `.appleGameController`); unknown values
+        /// fall back to the default, `.auto`.
+        static func migrate(_ rawValue: String) -> GameInputBackend {
+            GameInputBackend(rawValue: rawValue)
+                ?? GameInputBackend.allCases.first { $0.migratedRawValue == rawValue }
+                ?? .auto
         }
     }
 
@@ -120,20 +140,27 @@ actor LauncherSettingsStore {
         return snapshot()
     }
 
-    /// Persists a game's input backend in Station's own Launcher.plist. `.sdl` and
-    /// `.gameController` are also mirrored into OJD's `sdlGameControllerBackend` (via
-    /// `setGameControllerBackend`) so OJD itself behaves consistently; `.off` is Station-only
-    /// and never touches OJD's settings.
+    /// Persists a game's input backend in Station's own Launcher.plist. The choice takes
+    /// effect at launch: `GameLauncherModel.launchContext` applies the persona through OJD and
+    /// mirrors the derived SDL GameController backend hint into OJD's per-app launch setting,
+    /// so OJD's own `virtual launch` of the game matches a Station launch. `.off` is
+    /// Station-only and never touches OJD's settings.
     func setInputBackend(_ backend: GameInputBackend, for key: String) throws -> Snapshot {
         var current = try preferences()
         current.inputBackends[key] = backend
         try writePreferences(current)
-        switch backend {
-        case .sdl: _ = try setGameControllerBackend(true, for: key)
-        case .gameController: _ = try setGameControllerBackend(false, for: key)
-        case .off: break
-        }
         return snapshot()
+    }
+
+    /// Records which persona overrides Station applied to OJD per controller model, and
+    /// forgets the given models' records (reset to automatic, or superseded by the user's own
+    /// OJD choice). Read back at the next launch as `prepareLaunch`'s `recordedOverrides`.
+    func updateAppliedPersonaOverrides(applied: [String: String], removedModelKeys: [String]) throws {
+        guard !applied.isEmpty || !removedModelKeys.isEmpty else { return }
+        var current = try preferences()
+        for (modelKey, persona) in applied { current.appliedPersonaOverrides[modelKey] = persona }
+        for modelKey in removedModelKeys { current.appliedPersonaOverrides.removeValue(forKey: modelKey) }
+        try writePreferences(current)
     }
 
     func addGame(at url: URL, name: String?) throws {

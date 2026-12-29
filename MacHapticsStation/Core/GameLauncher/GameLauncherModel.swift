@@ -93,7 +93,7 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         let revision = beginStatus("正在启动 \(game.name)")
         let snapshot = await store.snapshot()
         guard let context = await Self.launchContext(for: game.bundleURL, backend: game.inputBackend,
-                                                     snapshot: snapshot) else {
+                                                     snapshot: snapshot, store: store) else {
             finishStatus("无法启动 \(game.name)：游戏应用已移除或不可执行", revision)
             return
         }
@@ -122,8 +122,8 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
             let runningNote = wasRunning && (!context.arguments.isEmpty || !context.environment.isEmpty)
                 ? "游戏已在运行；启动参数和映射仅在重新启动游戏后生效" : nil
             finishStatus(join(["已打开 \(game.name)", preparation.installation.status,
-                               runningNote ?? preparation.status, profile].compactMap { $0 }
-                              + snapshot.errors), revision)
+                               preparation.personaNote, runningNote ?? preparation.status, profile]
+                              .compactMap { $0 } + snapshot.errors), revision)
         } catch {
             finishStatus("无法启动 \(game.name)：\(error.localizedDescription)", revision)
         }
@@ -187,12 +187,15 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
     }
 
     /// Resolves everything needed to open a game: OJD launch arguments/environment and the
-    /// virtual gamepad preparation. `.gameController` and `.sdl` run the OJD mapping path
-    /// (differing only in the SDL backend hints); `.off` skips OJD entirely and opens the
-    /// app plainly. Separate from `launch(_:)` so the branching can be exercised without
-    /// opening anything.
+    /// virtual gamepad preparation. A persona backend is applied to the connected controllers
+    /// through OJD before the game opens; `.auto` forces no persona and only clears overrides
+    /// Station itself applied earlier; `.off` skips OJD entirely and opens the app plainly.
+    /// Which overrides Station applied is recorded (and the derived SDL backend hint mirrored
+    /// into OJD's per-app launch setting) through `store`. Separate from `launch(_:)` so the
+    /// branching can be exercised without opening anything.
     nonisolated static func launchContext(for bundleURL: URL, backend: GameInputBackend,
-                                          snapshot: LauncherSettingsStore.Snapshot) async -> LaunchContext? {
+                                          snapshot: LauncherSettingsStore.Snapshot,
+                                          store: LauncherSettingsStore? = nil) async -> LaunchContext? {
         await Task.detached(priority: .userInitiated) {
             guard let bundle = LaunchableGameScanner.launchableBundle(at: bundleURL) else { return nil }
             guard backend != .off else {
@@ -201,9 +204,23 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
             }
             let key = LaunchableGameScanner.launchSettingKey(for: bundle)
             let setting = snapshot.ojd.launchSettings[key] ?? .init()
-            let preparation = OJDBridge.prepareLaunch(environment: setting.environment,
-                gameControllerBackend: backend == .sdl,
+            let preparation = OJDBridge.prepareLaunch(
+                environment: setting.environment, backend: backend,
+                recordedOverrides: snapshot.preferences.appliedPersonaOverrides,
                 useOJD: snapshot.preferences.useOJDMappings)
+            if let application = preparation.personaApplication {
+                let applied = application.appliedOverrides
+                let removed = application.resetModelKeys + application.staleModelKeys
+                if !applied.isEmpty || !removed.isEmpty {
+                    try? await store?.updateAppliedPersonaOverrides(applied: applied, removedModelKeys: removed)
+                }
+            }
+            // Mirror the SDL GameController backend hint the live personas call for, so OJD's
+            // own `virtual launch` of this game matches a Station launch.
+            if let hint = preparation.sdlGameControllerBackend,
+               setting.sdlGameControllerBackend != hint {
+                _ = try? await store?.setGameControllerBackend(hint, for: key)
+            }
             return LaunchContext(
                 url: bundle.bundleURL, appID: bundle.bundleIdentifier,
                 arguments: setting.arguments,
