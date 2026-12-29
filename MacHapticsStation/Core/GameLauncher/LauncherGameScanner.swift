@@ -10,7 +10,6 @@ enum LaunchableGameScanner {
 
     static func scan(manualGames: [ManualGame], configuredApps: [URL]) -> [GameEntry] {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let flydigi = flydigiSupportNote()
         let profiles = enhancedProfileKeys(in: GameProfile.profilesDirectory())
         var found: [URL: GameEntry] = [:]
 
@@ -30,7 +29,6 @@ enum LaunchableGameScanner {
             let enhanced = !profiles.isDisjoint(with: keys)
             found[canonicalURL] = GameEntry(
                 id: canonicalURL.path, name: name, bundleURL: canonicalURL,
-                flydigiSupportNote: flydigi,
                 enhancedSupportNote: enhanced
                     ? "✓ 已生成强化引擎适配"
                     : "✗ 尚未适配，点击左下角强化引擎生成"
@@ -126,34 +124,6 @@ enum LaunchableGameScanner {
                 $0.lowercased().hasSuffix(".app")
             }) else { return nil }
             return url
-        }
-    }
-
-    private static func flydigiSupportNote() -> String {
-        let installed = XHapticsInstallConfig.current.isComplete
-        let hid = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        let matches = DetectedController.flydigiVendorIDs.map { [kIOHIDVendorIDKey: $0] }
-        IOHIDManagerSetDeviceMatchingMultiple(hid, matches as CFArray)
-        // Enumeration alone doesn't open the HID device or request Input Monitoring.
-        let connected = IOHIDManagerCopyDevices(hid).map { devices in
-            (devices as NSSet).contains { value in
-                let device = value as! IOHIDDevice // IOHIDManagerCopyDevices only returns HID devices.
-                let vendor = IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? Int
-                if vendor == 0x37D7 { return true }
-                // 0x3537 is shared with GameSir, so look for Flydigi identification.
-                let names = [kIOHIDProductKey, kIOHIDManufacturerKey].compactMap {
-                    IOHIDDeviceGetProperty(device, $0 as CFString) as? String
-                }.joined(separator: " ").lowercased()
-                let product = IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? Int
-                return vendor == 0x3537 && (product == 0x2502
-                    || ["flydigi", "飞智", "apex", "vader", "direwolf", "dunefox"].contains(where: names.contains))
-            }
-        } ?? false
-        switch (connected, installed) {
-        case (true, true): return "✓ 已连接飞智手柄，X-Haptics 可用"
-        case (true, false): return "✗ 已连接飞智手柄，X-Haptics 未安装完整"
-        case (false, true): return "✗ 未检测到飞智手柄"
-        case (false, false): return "✗ 未检测到飞智手柄，X-Haptics 未安装完整"
         }
     }
 

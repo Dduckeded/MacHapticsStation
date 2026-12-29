@@ -52,7 +52,7 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
     }
 
     private func row(_ game: GameEntry) -> some View {
-        let notes = [game.flydigiSupportNote, game.enhancedSupportNote].compactMap { $0 }
+        let notes = [game.enhancedSupportNote].compactMap { $0 }
 
         return StationRow(
             leading: .symbol("gamecontroller"),
@@ -60,7 +60,6 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
             subtitle: notes.isEmpty ? nil : notes.joined(separator: "\n")
         ) {
             VStack(alignment: .trailing, spacing: 4) {
-                supportBadge("飞智引擎", note: game.flydigiSupportNote)
                 supportBadge("强化引擎", note: game.enhancedSupportNote)
             }
 

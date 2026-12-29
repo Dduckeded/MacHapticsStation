@@ -178,9 +178,9 @@ struct GameEntry: Identifiable, Hashable {
     var id: String
     var name: String
     var bundleURL: URL
-    /// "✓ 已连接飞智手柄" / "✗ 未检测到飞智手柄" style notes; nil = unknown.
-    var flydigiSupportNote: String?
-    /// "✓ 已生成强化引擎适配" / "✗ 尚未适配，点击左侧强化引擎设置生成" style notes.
+    /// "✓ 已生成强化引擎适配" / "✗ 尚未适配，点击左下角强化引擎生成" style notes.
+    /// (No Flydigi indicator: the X-Haptics engine works with any game that
+    /// has sound, so per-game support detection is unnecessary.)
     var enhancedSupportNote: String?
 }
 
