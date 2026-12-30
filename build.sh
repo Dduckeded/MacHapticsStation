@@ -15,6 +15,20 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp MacHapticsStation/Info.plist "$app/Contents/Info.plist"
 cp Vendor/OJD/LICENSE-MIT "$app/Contents/Resources/OpenJoystickDriver-LICENSE-MIT.txt"
 
+# Self-contained engine payloads: the minimal LGPL ffmpeg binary and the OJD
+# app zip (see docs/NOTICE-ffmpeg.md). The .app carries them so installs never
+# need the network in the normal path.
+payloads="Resources/payloads"
+if [[ -d "$payloads" ]]; then
+  mkdir -p "$app/Contents/Resources/payloads"
+  cp -R "$payloads"/. "$app/Contents/Resources/payloads/"
+  [[ -e "$app/Contents/Resources/payloads/ffmpeg-audio-minimal" ]] || { print -u2 "Missing bundled payload: ffmpeg-audio-minimal"; exit 1; }
+  ls "$app/Contents/Resources/payloads"/ojd-*.zip >/dev/null 2>&1 || { print -u2 "Missing bundled payload: ojd-<version>.zip"; exit 1; }
+else
+  print -u2 "warning: Resources/payloads/ not found — the app will fall back to downloads"
+fi
+
+
 # Copy the app icon when present (regenerate with assets/make-icon.swift).
 icon="MacHapticsStation/AppIcon.icns"
 if [[ -f "$icon" ]]; then

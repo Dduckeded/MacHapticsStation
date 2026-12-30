@@ -11,6 +11,11 @@ dist/
 /NativeBridge/xinput-bridge
 Flydigi-Engine-*-setup.exe
 wine-staging-*-macos-x64.tar.xz
-# ffmpeg is downloaded at install time (see docs/NOTICE-ffmpeg.md) — never committed
+# Stray ffmpeg downloads/builds stay out of the repo — except the bundled
+# minimal LGPL build and the OJD payload under Resources/payloads/
+# (see docs/NOTICE-ffmpeg.md).
 ffmpeg
 ffmpeg-*.zip
+ffmpeg-*.tar.*
+!Resources/payloads/
+!Resources/payloads/**

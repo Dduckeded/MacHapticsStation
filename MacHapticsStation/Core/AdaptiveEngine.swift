@@ -40,8 +40,11 @@ final class AdaptiveEngine: HapticEngine {
         try data.write(to: root.appending(path: "adaptive-engine.json"), options: .atomic)
         try await Task.sleep(nanoseconds: 300_000_000)
 
-        // ffmpeg (owner's decision: detect at install time — update when
-        // present, install the latest build when absent) so the offline
+        // ffmpeg (owner's decision: the minimal LGPL build bundled in the app
+        // is extracted into the staging directory
+        // ~/Library/Application Support/MacHapticsStation/payloads/ and
+        // verified with `-version` — the normal path never downloads; the
+        // evermeet download is a dev-build last resort) so the offline
         // analyzer can decode Ogg/Vorbis, FLAC and best-effort Wwise `.wem`.
         // Best effort: the engine works without it, it just trains on fewer
         // formats, so a failure degrades to a status note, never an error.

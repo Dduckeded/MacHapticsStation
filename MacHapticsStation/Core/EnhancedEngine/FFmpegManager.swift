@@ -7,27 +7,29 @@ import Foundation
 // the dominant formats in many games' loose audio — are skipped without an
 // ffmpeg binary. This manager owns that binary:
 //
-//   * a managed copy lives in
-//     ~/Library/Application Support/MacHapticsStation/ffmpeg/ffmpeg,
-//     downloaded at install time (never bundled into the app or the repo);
+//   * a MINIMAL LGPL ffmpeg build is BUNDLED inside the app
+//     (`Contents/Resources/payloads/ffmpeg-audio-minimal`, ~1.7 MB; see
+//     docs/NOTICE-ffmpeg.md and Resources/payloads/build-ffmpeg-minimal.sh).
+//     At adaptive-engine install time it is extracted into
+//     ~/Library/Application Support/MacHapticsStation/payloads/ and is the
+//     FIRST candidate in the resolution order — the normal path never
+//     downloads anything;
 //   * system installs (PATH, Homebrew, /usr/local) are detected and used
-//     when they are new enough, but never modified unless Homebrew owns them;
-//   * the pinned build is the newest macOS static build from evermeet.cx
-//     (GPLv3, see docs/NOTICE-ffmpeg.md).
+//     when the bundled copy is unavailable (dev builds without payloads),
+//     but never modified;
+//   * the evermeet.cx download is a LAST-RESORT fallback that runs only
+//     when NO binary exists at all AND the app bundle carries no payload
+//     (e.g. dev builds; the evermeet binary is x86_64/GPLv3 — see
+//     docs/NOTICE-ffmpeg.md).
 //
 // Download/install patterns follow Core/XHapticsInstaller's fetchers and
 // Core/GameLauncher/OJDUpdater.swift: byte-level progress, retries, atomic
 // install with a dated backup of the previous managed binary.
-//
-// NOTE: evermeet.cx ships x86_64 static builds; on Apple Silicon they run
-// through Rosetta 2. The post-install `ffmpeg -version` verification fails
-// cleanly when Rosetta is missing, and callers degrade gracefully (the
-// engine works without ffmpeg, it just decodes fewer formats).
 
 /// Installs, updates and locates the ffmpeg binary used to decode
 /// Ogg/Vorbis, FLAC (and best-effort Wwise `.wem`) audio during training.
 enum FFmpegManager {
-    // MARK: Pinned build (evermeet.cx static macOS build)
+    // MARK: Pinned build (evermeet.cx static macOS build — last-resort fallback)
 
     /// Newest evermeet.cx build at the time of writing. Bump together with
     /// `pinnedZipURL` after verifying https://evermeet.cx/ffmpeg/ .
@@ -54,7 +56,19 @@ enum FFmpegManager {
         FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/MacHapticsStation")
     }
-    /// `…/MacHapticsStation/ffmpeg` — our managed install directory.
+    /// `…/MacHapticsStation/payloads` — staging for bundled engine payloads.
+    static var stagingDirectory: URL { supportRoot.appending(path: "payloads") }
+    /// `…/MacHapticsStation/payloads/ffmpeg-audio-minimal` — the bundled
+    /// minimal build extracted at adaptive-engine install time.
+    static var bundledStagedBinaryURL: URL { stagingDirectory.appending(path: "ffmpeg-audio-minimal") }
+    /// `ffmpeg-audio-minimal` inside the app bundle, when this build carries
+    /// payloads (nil/unreadable in dev builds).
+    static var bundledPayloadURL: URL? {
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        return resources.appending(path: "payloads/ffmpeg-audio-minimal")
+    }
+    /// `…/MacHapticsStation/ffmpeg` — our managed install directory (the
+    /// evermeet fallback binary lives here).
     static var managedDirectory: URL { supportRoot.appending(path: "ffmpeg") }
     /// `…/MacHapticsStation/ffmpeg/ffmpeg` — the managed binary itself.
     static var managedBinaryURL: URL { managedDirectory.appending(path: "ffmpeg") }
@@ -67,6 +81,7 @@ enum FFmpegManager {
 
     /// Where an installation was found.
     enum Source: String, Sendable {
+        case bundled = "随附最小构建"
         case managed = "本地管理"
         case path = "PATH"
         case homebrew = "Homebrew"
@@ -80,13 +95,13 @@ enum FFmpegManager {
         let source: Source
     }
 
-    /// First working installation in priority order (managed → PATH →
-    /// /opt/homebrew → /usr/local), or nil when no ffmpeg exists.
+    /// First working installation in priority order (bundled → managed →
+    /// PATH → /opt/homebrew → /usr/local), or nil when no ffmpeg exists.
     static func detect() -> Installation? { detectAll().first }
 
     /// All working installations, in priority order, deduplicated by path.
     static func detectAll() -> [Installation] {
-        var candidates: [(URL, Source)] = [(managedBinaryURL, .managed)]
+        var candidates: [(URL, Source)] = [(bundledStagedBinaryURL, .bundled), (managedBinaryURL, .managed)]
         for directory in pathDirectories() { candidates.append((directory.appending(path: "ffmpeg"), .path)) }
         candidates.append((URL(fileURLWithPath: "/opt/homebrew/bin/ffmpeg"), .homebrew))
         candidates.append((URL(fileURLWithPath: "/usr/local/bin/ffmpeg"), .usrLocal))
@@ -106,9 +121,11 @@ enum FFmpegManager {
         installation(at: managedBinaryURL, source: .managed)
     }
 
-    /// The newest installation across all locations (resolution order for the
-    /// binary we use: newest available among managed/system).
+    /// The binary we use: the bundled-extracted copy when present (owner's
+    /// decision — self-contained and deterministic), else the newest among
+    /// managed/system installs.
     static func bestAvailable() -> Installation? {
+        if let bundled = installation(at: bundledStagedBinaryURL, source: .bundled) { return bundled }
         let all = detectAll()
         guard let first = all.first else { return nil }
         return all.dropFirst().reduce(first) { best, next in
@@ -161,40 +178,33 @@ enum FFmpegManager {
 
     // MARK: Update policy
 
-    /// Returns a usable ffmpeg URL, installing/updating as the owner decided:
+    /// Returns a usable ffmpeg URL. Resolution order (owner's decision — the
+    /// normal path is fully self-contained, no network):
     ///
-    ///   * nothing anywhere            → install the latest managed build;
-    ///   * managed older than pinned   → replace it (dated backup kept);
-    ///   * system older than pinned    → Homebrew-owned: `brew upgrade ffmpeg`
-    ///                                    (best effort, never forced) and also
-    ///                                    keep the managed copy current;
-    ///                                    manual install: never touched, the
-    ///                                    managed copy is installed/refreshed
-    ///                                    and preferred;
-    ///   * any binary ≥ pinned         → use it directly, no download;
-    ///   * resolution                  → newest among managed/system.
+    ///   1. bundled minimal build  → the staged copy under
+    ///      `…/MacHapticsStation/payloads/`, extracted from the app bundle
+    ///      when missing (atomic copy + `-version` verification);
+    ///   2. any existing binary    → newest among the managed (evermeet)
+    ///      copy and system installs (PATH, Homebrew, /usr/local); system
+    ///      installs are never modified;
+    ///   3. evermeet download      → LAST RESORT, only when no binary exists
+    ///      at all AND the app bundle carries no payload (dev builds).
     static func ensureAvailable(onProgress: (@Sendable (Double, String) -> Void)? = nil) async throws -> URL {
         onProgress?(0.05, "正在检查 ffmpeg…")
-        let system = detectAll().first { $0.source != .managed }
 
-        // A binary at or above the pinned version is good enough: use the
-        // newest one directly without downloading anything.
-        if let best = bestAvailable(), isVersion(best.version, atLeast: pinnedVersion) {
+        // 1. Bundled minimal build: staged copy, else extract from the app bundle.
+        if let bundled = try installBundled(onProgress: onProgress) { return bundled.url }
+
+        // 2. An existing binary (managed evermeet copy or system install) is
+        //    used as-is; the newest one wins.
+        if let best = bestAvailable() {
             onProgress?(1, "ffmpeg 已就绪（版本 \(best.version)，\(best.source.rawValue)）")
             return best.url
         }
 
-        // Everything present is older than the pinned build (or nothing is).
-        // A Homebrew-owned system copy is upgraded in place, best effort.
-        if let system {
-            _ = await upgradeHomebrewIfNeeded(system, onProgress: onProgress)
-        }
-
-        // Keep our managed copy current: installs when absent, replaces when
-        // older (dated backup). A manual system install is never touched.
+        // 3. Last resort (dev builds): download the pinned evermeet build.
+        onProgress?(0.1, "未找到 ffmpeg，正在下载 evermeet 构建（仅限无随附负载的开发构建）")
         let managedURL = try await installLatest(onProgress: onProgress)
-
-        // Resolution order: the newest binary among managed / system.
         if let best = bestAvailable() {
             onProgress?(1, "ffmpeg 已就绪（版本 \(best.version)，\(best.source.rawValue)）")
             return best.url
@@ -202,11 +212,57 @@ enum FFmpegManager {
         return managedURL
     }
 
-    // MARK: Install
+    // MARK: Bundled install
 
-    /// Downloads the pinned evermeet.cx build, unzips it into the managed
-    /// directory (keeping one dated backup of the previous managed binary)
-    /// and verifies it runs. Returns the new managed installation.
+    /// Installs the bundled minimal ffmpeg: returns the staged copy when it
+    /// already runs, extracts and verifies it when the app bundle carries the
+    /// payload, and returns nil when this build has no payload (dev builds —
+    /// callers fall back to existing/downloaded binaries).
+    static func installBundled(onProgress: (@Sendable (Double, String) -> Void)? = nil) throws -> Installation? {
+        if let staged = installation(at: bundledStagedBinaryURL, source: .bundled) {
+            onProgress?(1, "ffmpeg 已就绪（版本 \(staged.version)，随附最小构建）")
+            return staged
+        }
+        guard let payload = bundledPayloadURL,
+              FileManager.default.isReadableFile(atPath: payload.path) else { return nil }
+
+        onProgress?(0.3, "正在安装随附的 ffmpeg…")
+        let files = FileManager.default
+        try files.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+        let temporary = stagingDirectory.appending(path: ".ffmpeg-\(UUID().uuidString)")
+        do {
+            try files.copyItem(at: payload, to: temporary)
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: temporary.path)
+            // Defensive: a payload that passed through a quarantined download
+            // would be blocked on launch; repo-committed payloads carry none.
+            _ = try? run("/usr/bin/xattr", ["-d", "com.apple.quarantine", temporary.path], timeout: 15)
+            onProgress?(0.7, "正在验证随附的 ffmpeg…")
+            guard version(of: temporary) != nil else {
+                throw FFmpegError.message("随附的 ffmpeg 无法运行（\(temporary.lastPathComponent)）")
+            }
+            if files.fileExists(atPath: bundledStagedBinaryURL.path) {
+                try files.removeItem(at: bundledStagedBinaryURL)
+            }
+            try files.moveItem(at: temporary, to: bundledStagedBinaryURL)
+        } catch {
+            try? files.removeItem(at: temporary)
+            throw error
+        }
+        guard let installed = installation(at: bundledStagedBinaryURL, source: .bundled) else {
+            throw FFmpegError.message("随附的 ffmpeg 安装后验证失败（无法运行 \(bundledStagedBinaryURL.path)）")
+        }
+        onProgress?(1, "ffmpeg 已就绪（版本 \(installed.version)，随附最小构建）")
+        return installed
+    }
+
+    // MARK: Install (evermeet fallback)
+
+    /// LAST-RESORT path (dev builds without a bundled payload and no ffmpeg
+    /// anywhere): downloads the pinned evermeet.cx build, unzips it into the
+    /// managed directory (keeping one dated backup of the previous managed
+    /// binary) and verifies it runs. Returns the new managed installation.
+    /// NOTE: the evermeet binary is x86_64 (Rosetta 2 on Apple Silicon) and
+    /// GPLv3 — see docs/NOTICE-ffmpeg.md.
     static func installLatest(onProgress: (@Sendable (Double, String) -> Void)? = nil) async throws -> URL {
         onProgress?(0, "正在检查 ffmpeg 最新版本")
         let files = FileManager.default
@@ -268,52 +324,6 @@ enum FFmpegManager {
         }
         onProgress?(1, "ffmpeg 已就绪（版本 \(installed.version)）")
         return installed.url
-    }
-
-    // MARK: Homebrew
-
-    /// Homebrew executable, if installed (Apple Silicon then Intel prefix,
-    /// then PATH).
-    private static func brewURL() -> URL? {
-        for path in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
-            if FileManager.default.isExecutableFile(atPath: path) { return URL(fileURLWithPath: path) }
-        }
-        for directory in pathDirectories() {
-            let brew = directory.appending(path: "brew")
-            if FileManager.default.isExecutableFile(atPath: brew.path) { return brew }
-        }
-        return nil
-    }
-
-    /// True when `system` is owned by Homebrew (`brew list --versions ffmpeg`
-    /// succeeds), per the owner's update policy.
-    private static func isHomebrewManaged(_ system: Installation, brew: URL) -> Bool {
-        guard let result = try? run(brew.path, ["list", "--versions", "ffmpeg"], timeout: 60),
-              result.status == 0,
-              !result.output.isEmpty else { return false }
-        return true
-    }
-
-    /// Best-effort `brew upgrade ffmpeg`: status is surfaced, a failure is
-    /// never forced and never fatal (the managed copy is the fallback).
-    private static func upgradeHomebrewIfNeeded(
-        _ system: Installation,
-        onProgress: (@Sendable (Double, String) -> Void)?
-    ) async -> Bool {
-        guard let brew = brewURL(), isHomebrewManaged(system, brew: brew) else { return false }
-        onProgress?(0.1, "正在通过 Homebrew 升级 ffmpeg…（可能需要几分钟）")
-        do {
-            let result = try await runAsync(brew.path, ["upgrade", "ffmpeg"], timeout: 600)
-            if result.status == 0 {
-                onProgress?(0.5, "Homebrew ffmpeg 升级完成")
-                return true
-            }
-            onProgress?(0.5, "Homebrew ffmpeg 升级失败（退出码 \(result.status)），将使用本地管理的 ffmpeg")
-            return false
-        } catch {
-            onProgress?(0.5, "Homebrew ffmpeg 升级失败：\(error.localizedDescription)")
-            return false
-        }
     }
 
     // MARK: Download
@@ -411,20 +421,6 @@ enum FFmpegManager {
         let result = try run(executable, arguments, timeout: timeout)
         if result.status != 0 {
             throw FFmpegError.message("\(label)失败（退出码 \(result.status)）")
-        }
-    }
-
-    /// `run` off the cooperative thread (Homebrew can take minutes).
-    private static func runAsync(_ executable: String, _ arguments: [String],
-                                 timeout: TimeInterval) async throws -> (status: Int32, output: Data) {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                do {
-                    continuation.resume(returning: try run(executable, arguments, timeout: timeout))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
         }
     }
 }

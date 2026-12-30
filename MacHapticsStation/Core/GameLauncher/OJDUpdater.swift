@@ -1,15 +1,19 @@
 import Foundation
 
-/// Upgrades the user's installed OpenJoystickDriver app to the latest upstream release so the
-/// launcher bridge can use its 0.9 CLI contract. The release DMG is downloaded with byte-level
-/// progress, mounted read-only, and the new app is copied over `/Applications` with a dated
+/// Upgrades the user's installed OpenJoystickDriver app so the launcher bridge can use its
+/// 0.9 CLI contract. The 0.9.3 app is BUNDLED inside Mac Haptics Station
+/// (`Contents/Resources/payloads/ojd-0.9.3.zip`, MIT OR Apache-2.0): a missing
+/// or outdated install is replaced by extracting the bundled zip — no network.
+/// The GitLab download path runs ONLY when upstream publishes a release NEWER
+/// than the bundled one. The new app is copied over `/Applications` with a dated
 /// backup of the previous version. OJD's own support directory is never touched; the new app
 /// manages its configuration. DriverKit approval is never bypassed: when the bundled Xbox USB
 /// extension needs (re)approval, the outcome says where to click in System Settings.
 enum OJDUpdater {
-    // Bump `pinnedVersion` when a newer release is confirmed against the bridge contract.
+    // Bump `pinnedVersion` when a newer release is confirmed against the bridge contract,
+    // and re-bundle `Resources/payloads/ojd-<version>.zip` (see Resources/payloads/).
     // Discovery first asks the GitLab releases API for the newest release of the same 0.9
-    // family; on any network or parsing failure these pinned values are used as-is.
+    // family; on any network or parsing failure the bundled payload is used as-is.
     static let pinnedVersion = "0.9.3"
     static let projectWebPath = "xte/openjoystickdriver/OpenJoystickDriver"
     static let projectAPIID = "xte%2Fopenjoystickdriver%2FOpenJoystickDriver"
@@ -17,6 +21,14 @@ enum OJDUpdater {
 
     static var pinnedDMGURL: URL {
         URL(string: "https://gitlab.com/\(projectWebPath)/-/releases/\(pinnedVersion)/downloads/OpenJoystickDriver-\(pinnedVersion)-macOS.dmg")!
+    }
+
+    /// The OJD app zip carried inside the .app
+    /// (`Contents/Resources/payloads/ojd-0.9.3.zip`, packed with
+    /// `ditto -c -k --keepParent` so the code signature survives). Installing
+    /// from it never touches the network. nil in dev builds without payloads.
+    static var bundledPayloadURL: URL? {
+        Bundle.main.resourceURL?.appending(path: "payloads/ojd-\(pinnedVersion).zip")
     }
 
     /// Where to approve the optional Xbox USB system extension. Surfaced verbatim in statusText.
@@ -30,7 +42,7 @@ enum OJDUpdater {
     private static var downloadURL: URL { supportURL.appending(path: "ojd-update") }
 
     struct Progress: Sendable {
-        enum Phase: String, Sendable { case checking, downloading, quitting, mounting, replacing, verifying }
+        enum Phase: String, Sendable { case checking, downloading, quitting, extracting, mounting, replacing, verifying }
         let phase: Phase
         /// nil while the total is unknown.
         let fraction: Double?
@@ -92,12 +104,8 @@ enum OJDUpdater {
         try await install(installation: OJDBridge.installation(), onProgress: onProgress)
     }
 
-    /// Newest GitLab release within the pinned release family, or the pinned release.
-    private static func latestRelease() async -> Release {
-        if let release = await queryLatestRelease() { return release }
-        return Release(version: pinnedVersion, dmg: pinnedDMGURL)
-    }
-
+    /// Newest GitLab release within the pinned release family, or nil (the
+    /// caller then uses the bundled payload / pinned values as-is).
     private static func queryLatestRelease() async -> Release? {
         struct APIRelease: Decodable {
             struct Assets: Decodable {
@@ -131,16 +139,86 @@ enum OJDUpdater {
         return Release(version: newest, dmg: dmg)
     }
 
+    /// Installs OJD from the bundled zip when the app carries one and upstream
+    /// has nothing newer; the GitLab DMG download runs only for a strictly
+    /// newer upstream release (or a dev build without the bundled payload).
     private static func install(installation: OJDBridge.Installation,
                                  onProgress: (@Sendable (Progress) -> Void)?) async throws -> Outcome {
         onProgress?(.init(.checking, "正在检查 OpenJoystickDriver 最新版本"))
-        let release = await latestRelease()
+        // Upstream is only asked to detect a NEWER release than the bundled
+        // one; on network failure (nil) the bundled payload is used as-is.
+        if let upstream = await queryLatestRelease(),
+           upstream.version.compare(pinnedVersion, options: .numeric) == .orderedDescending {
+            return try await installFromDMG(release: upstream, installation: installation, onProgress: onProgress)
+        }
+        if let outcome = try await installFromBundled(installation: installation, onProgress: onProgress) {
+            return outcome
+        }
+        // Dev build without the bundled payload: fall back to the pinned DMG.
+        return try await installFromDMG(release: Release(version: pinnedVersion, dmg: pinnedDMGURL),
+                                        installation: installation, onProgress: onProgress)
+    }
+
+    /// Extracts the bundled `OpenJoystickDriver.app` zip and installs it — no
+    /// network. Returns nil when this build carries no payload (dev builds).
+    private static func installFromBundled(installation: OJDBridge.Installation,
+                                            onProgress: (@Sendable (Progress) -> Void)?) async throws -> Outcome? {
+        guard let payload = bundledPayloadURL,
+              FileManager.default.isReadableFile(atPath: payload.path) else { return nil }
+        let files = FileManager.default
+        let staging = files.temporaryDirectory
+            .appending(path: "mhs-ojd-payload-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? files.removeItem(at: staging) }
+        onProgress?(.init(.extracting, "正在解包随附的 OpenJoystickDriver \(pinnedVersion)"))
+        try files.createDirectory(at: staging, withIntermediateDirectories: true)
+        // ditto -x -k restores the AppleDouble entries the payload zip carries.
+        try runChecked("/usr/bin/ditto", ["-x", "-k", payload.path, staging.path], timeout: 120,
+                       label: "解包随附的 OpenJoystickDriver")
+        let newApp = staging.appending(path: "OpenJoystickDriver.app")
+        guard files.fileExists(atPath: newApp.path) else {
+            throw UpdateError.message("随附的 OpenJoystickDriver 安装包中没有应用")
+        }
+        // Direct plist read, same as the DMG path.
+        let info = plist(at: newApp.appending(path: "Contents/Info.plist"))
+        guard let version = info?["CFBundleShortVersionString"] as? String,
+              version.compare(pinnedVersion, options: .numeric) != .orderedAscending else {
+            throw UpdateError.message("随附的 OpenJoystickDriver 版本不符（应为 \(pinnedVersion)）")
+        }
+        return try await replaceInstalledApp(with: newApp, version: version,
+                                             installation: installation, onProgress: onProgress)
+    }
+
+    /// Downloads the release DMG with byte-level progress and installs it.
+    private static func installFromDMG(release: Release,
+                                       installation: OJDBridge.Installation,
+                                       onProgress: (@Sendable (Progress) -> Void)?) async throws -> Outcome {
         let files = FileManager.default
         try files.createDirectory(at: downloadURL, withIntermediateDirectories: true)
         let archive = downloadURL.appending(path: "OpenJoystickDriver-\(release.version)-macOS.dmg")
         let expected = await expectedBytes(of: release.dmg)
         try await download(release.dmg, expected: expected, to: archive, onProgress: onProgress)
 
+        onProgress?(.init(.mounting, "正在挂载 OpenJoystickDriver 安装映像"))
+        let mount = try attach(archive)
+        defer { detach(mount) }
+        let newApp = mount.appending(path: "OpenJoystickDriver.app")
+        // Direct plist read: the mount point path is stable, and Bundle(url:) caches by path.
+        let info = plist(at: newApp.appending(path: "Contents/Info.plist"))
+        guard let version = info?["CFBundleShortVersionString"] as? String,
+              version.compare(release.version, options: .numeric) != .orderedAscending else {
+            throw UpdateError.message("安装映像中没有找到 OpenJoystickDriver \(release.version)")
+        }
+        return try await replaceInstalledApp(with: newApp, version: version,
+                                             installation: installation, onProgress: onProgress)
+    }
+
+    /// Shared tail of both install paths: quit the running app, keep a dated
+    /// backup, copy the new app over `/Applications`, verify the signature,
+    /// then verify the installed version through the bridge.
+    private static func replaceInstalledApp(with newApp: URL, version: String,
+                                            installation: OJDBridge.Installation,
+                                            onProgress: (@Sendable (Progress) -> Void)?) async throws -> Outcome {
+        let files = FileManager.default
         try await quitRunningApp(onProgress: onProgress)
 
         // Keep a dated backup of the old app; the new app manages its own support directory.
@@ -155,16 +233,6 @@ enum OJDUpdater {
         }
 
         do {
-            onProgress?(.init(.mounting, "正在挂载 OpenJoystickDriver 安装映像"))
-            let mount = try attach(archive)
-            defer { detach(mount) }
-            let newApp = mount.appending(path: "OpenJoystickDriver.app")
-            // Direct plist read: the mount point path is stable, and Bundle(url:) caches by path.
-            let info = plist(at: newApp.appending(path: "Contents/Info.plist"))
-            guard let version = info?["CFBundleShortVersionString"] as? String,
-                  version.compare(release.version, options: .numeric) != .orderedAscending else {
-                throw UpdateError.message("安装映像中没有找到 OpenJoystickDriver \(release.version)")
-            }
             onProgress?(.init(.replacing, "正在安装 OpenJoystickDriver \(version)"))
             // ditto preserves symlinks, extended attributes and the code signature.
             try runChecked("/usr/bin/ditto", [newApp.path, appURL.path], timeout: 180,
@@ -177,12 +245,12 @@ enum OJDUpdater {
             throw error
         }
 
-        onProgress?(.init(.verifying, "正在验证 OpenJoystickDriver \(release.version)"))
+        onProgress?(.init(.verifying, "正在验证 OpenJoystickDriver \(version)"))
         let updated = OJDBridge.installation()
-        guard updated.version == release.version, updated.executable != nil else {
+        guard updated.version == version, updated.executable != nil else {
             throw UpdateError.message("OpenJoystickDriver 更新后验证失败（检测到 \(updated.version ?? "未安装")）")
         }
-        return Outcome(fromVersion: installation.version, toVersion: release.version, backupURL: backup,
+        return Outcome(fromVersion: installation.version, toVersion: version, backupURL: backup,
                        needsDextApproval: needsDextApproval(updated))
     }
 
