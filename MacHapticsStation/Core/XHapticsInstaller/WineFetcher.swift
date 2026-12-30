@@ -49,6 +49,10 @@ struct WineFetcher {
 
         try EngineTool.checked("/usr/bin/tar", ["-xJf", archive.path, "-C", extraction.path],
                                label: "解压 Wine", log: log)
+        // Browser-downloaded archives carry the quarantine xattr, which makes
+        // Gatekeeper block every Wine binary on first run — strip it.
+        try? EngineTool.checked("/usr/bin/xattr", ["-dr", "com.apple.quarantine", extraction.path],
+                                label: "清除 Wine 隔离标记", log: log)
         let bundles = try files.contentsOfDirectory(at: extraction, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("Wine") && $0.pathExtension == "app" }
             .map { $0.appending(path: "Contents/Resources/wine") }
@@ -122,6 +126,11 @@ struct WineFetcher {
 
         try EngineTool.checked("/usr/bin/tar", ["-xJf", archive.path, "-C", extraction.path],
                                label: "解包随附的 Wine", log: log)
+        // Defensive: app-bundled payloads are not quarantined, but strip anyway
+        // so a quarantined payload (e.g. hand-copied in a dev build) can't
+        // trigger Gatekeeper blocks on every Wine binary.
+        try? EngineTool.checked("/usr/bin/xattr", ["-dr", "com.apple.quarantine", extraction.path],
+                                label: "清除 Wine 隔离标记", log: log)
         let candidates = [extraction.appending(path: "wine")]
             + (try? files.contentsOfDirectory(at: extraction, includingPropertiesForKeys: nil))!.compactMap { url in
                 url.lastPathComponent.hasPrefix("Wine") && url.pathExtension == "app"
