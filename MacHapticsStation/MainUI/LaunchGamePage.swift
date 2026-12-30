@@ -105,14 +105,12 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
     }
 
     private func row(_ game: GameEntry) -> some View {
-        let notes = [game.enhancedSupportNote].compactMap { $0 }
-
-        return StationRow(
-            leading: .symbol("gamecontroller"),
-            title: game.name,
-            subtitle: notes.isEmpty ? nil : notes.joined(separator: "\n")
-        ) {
-            supportBadge("强化引擎", note: game.enhancedSupportNote)
+        StationRow(leading: .symbol("gamecontroller"), title: game.name) {
+            // Tighter than the row's own spacing, to leave room for the game name.
+            HStack(spacing: 6) {
+                supportBadge("强化引擎", supported: game.enhancedAdapted, help: "是否已生成强化引擎适配档案")
+                supportBadge("飞智引擎", supported: game.flydigiOptimized, help: "飞智官方是否为该游戏提供专项震动优化")
+            }
 
             backendMenu(game)
 
@@ -160,13 +158,11 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
         .accessibilityValue(game.inputBackend.shortTitle)
     }
 
-    /// The note's leading ✓ / ✗ decides the badge; anything else is unknown.
-    private func supportBadge(_ engine: String, note: String?) -> some View {
-        switch note?.first {
-        case "✓": return Badge(text: "\(engine) ✓", color: .green)
-        case "✗": return Badge(text: "\(engine) ✗", color: .red)
-        default: return Badge(text: "\(engine) ？")
-        }
+    /// ✓ is positive; ✗ stays neutral, since a game without special support is not an error.
+    private func supportBadge(_ engine: String, supported: Bool, help: String) -> some View {
+        Badge(text: "\(engine) \(supported ? "✓" : "✗")", color: supported ? .green : .secondary)
+            .help(help)
+            .accessibilityLabel("\(engine)：\(supported ? "是" : "否")")
     }
 
     private func optionCard(_ group: LauncherOptionGroup) -> some View {

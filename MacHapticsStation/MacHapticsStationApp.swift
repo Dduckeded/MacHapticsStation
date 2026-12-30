@@ -32,10 +32,13 @@ struct MacHapticsStationApp: App {
 
     @MainActor
     private static func makeWizardModel() -> WizardModel {
-        // BACKEND WIRING POINT — the setup wizard only needs the engine installer.
+        // BACKEND WIRING POINT — the setup wizard's engine installer.
         let engineManager = EngineManager()
         let model = WizardModel()
         model.engineInstaller = engineManager.makeInstaller()
+        // BACKEND WIRING POINT — assign the `EnginePayloadCleaning` implementation here;
+        // while nil, the completion page never offers to delete payloads.
+        model.payloadCleaner = nil
         return model
     }
 

@@ -22,10 +22,18 @@ final class WizardModel: ObservableObject {
     @Published private(set) var installProgress: Double = 0
     /// Always nil during first-run setup: controllers are added after it.
     @Published private(set) var selectedControllerID: String?
+    /// Install payloads of unselected engines, offered for deletion on the completion page.
+    @Published private(set) var cleanupOffer: [EnginePayload] = []
+    /// Bytes freed by the last cleanup; cleared again after a few seconds.
+    @Published private(set) var cleanupFreedBytes: Int64?
+    @Published private(set) var cleanupError: String?
 
     /// Backend hook that installs the chosen engines and reports phases.
     /// When nil, a ~3s install is simulated.
     var engineInstaller: ((Set<EngineChoice>, @escaping (InstallPhase) -> Void) -> Void)?
+
+    /// Backend hook for leftover install payloads. When nil, nothing is offered.
+    var payloadCleaner: (any EnginePayloadCleaning)?
 
     /// Called when the user taps "开始使用".
     var onFinish: () -> Void = {}
@@ -152,6 +160,9 @@ final class WizardModel: ObservableObject {
         let engines = selectedEngines
 
         installProgress = 0
+        cleanupOffer = []
+        cleanupFreedBytes = nil
+        cleanupError = nil
         installPhase = .running(progress: 0, statusText: "正在准备安装…")
         if page == .engine { advance() }
 
@@ -183,6 +194,7 @@ final class WizardModel: ObservableObject {
             installProgress = 1
             installPhase = .done
             saveEngineChoice()
+            cleanupOffer = unselectedPayloads()
             // Let the full bar be seen before moving on.
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 600_000_000)
@@ -190,6 +202,36 @@ final class WizardModel: ObservableObject {
                 self.advance()
             }
         }
+    }
+
+    // MARK: - Payload cleanup
+
+    /// Deletes the offered payloads. If that fails, whatever is still on disk stays on offer.
+    func performCleanup() {
+        guard let payloadCleaner, !cleanupOffer.isEmpty else { return }
+        cleanupError = nil
+        do {
+            let freed = try payloadCleaner.deletePayloads(cleanupOffer)
+            cleanupOffer = []
+            cleanupFreedBytes = freed
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                self?.cleanupFreedBytes = nil
+            }
+        } catch {
+            cleanupOffer = unselectedPayloads()
+            cleanupError = "删除失败：\(error.localizedDescription)"
+        }
+    }
+
+    func keepPayloads() {
+        cleanupOffer = []
+        cleanupError = nil
+    }
+
+    private func unselectedPayloads() -> [EnginePayload] {
+        let unselected = Set(EngineChoice.allCases).subtracting(selectedEngines)
+        return payloadCleaner?.deletablePayloads(for: unselected) ?? []
     }
 
     /// `SavedController` holds a single engine; when both are installed,
