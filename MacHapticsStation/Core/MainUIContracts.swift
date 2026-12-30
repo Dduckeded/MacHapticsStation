@@ -232,15 +232,25 @@ enum GameInputBackend: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Per-game Flydigi engine support level for the launch-page badge.
+enum FlydigiSupport: String, Codable, Hashable {
+    /// Officially optimized vibration for this game (the engine's per-game list).
+    case official
+    /// Not officially optimized, but the generic audio-driven mode works
+    /// (any game with sound, engine available).
+    case compatible
+    /// The Flydigi engine is unavailable (not installed / driver incomplete).
+    case incompatible
+}
+
 /// A launchable game with per-engine support hints for the UI.
 /// Badges only — no explanatory subtitle text per product decision.
 struct GameEntry: Identifiable, Hashable {
     var id: String
     var name: String
     var bundleURL: URL
-    /// True when Flydigi officially optimized vibration for this game
-    /// (the engine's per-game configuration list).
-    var flydigiOptimized: Bool = false
+    /// Flydigi engine support level for the badge (official/compatible/incompatible).
+    var flydigiSupport: FlydigiSupport = .compatible
     /// True when an enhanced-engine profile exists for this game.
     var enhancedAdapted: Bool = false
     /// Per-game virtual gamepad injection choice (default: automatic).
