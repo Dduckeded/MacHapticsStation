@@ -53,6 +53,7 @@ struct EngineInstaller {
         let setupCheckpoint = work.appending(path: "setup-\(EngineFetcher.version).complete")
         let bootCheckpoint = work.appending(path: "prefix-\(EngineFetcher.version).updated")
         let prefixReady = files.fileExists(atPath: bootCheckpoint.path) && files.fileExists(atPath: config.engineExecutable.path)
+        var wineReplaced = false
         if !WineFetcher.isUsable(config.wineRoot) || (!prefixReady && !WineFetcher.canRunSetup(config.wineRoot)) {
             let wine = WineFetcher()
             let archive = try await wine.fetch(in: work) { version, transfer in
@@ -60,6 +61,7 @@ struct EngineInstaller {
             }
             onProgress(0.45, "正在解压并精简 Wine")
             try wine.unpack(archive, in: work, to: config.wineRoot, pruneScript: prune, log: log)
+            wineReplaced = true
         } else {
             onProgress(0.45, "已找到本站的 Wine")
         }
@@ -104,6 +106,9 @@ struct EngineInstaller {
             onProgress(0.87, "正在更新 Wine 环境")
             try boot("-u", "更新 Wine 环境")
             try Data().write(to: bootCheckpoint, options: .atomic)
+        } else if wineReplaced {
+            onProgress(0.87, "正在更新 Wine 环境")
+            try boot("-u", "更新 Wine 环境")
         }
         if WineFetcher.canRunSetup(config.wineRoot) {
             onProgress(0.90, "正在移除仅安装时需要的 32 位 Wine 组件")

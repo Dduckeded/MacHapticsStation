@@ -36,9 +36,8 @@ struct MacHapticsStationApp: App {
         let engineManager = EngineManager()
         let model = WizardModel()
         model.engineInstaller = engineManager.makeInstaller()
-        // BACKEND WIRING POINT — assign the `EnginePayloadCleaning` implementation here;
-        // while nil, the completion page never offers to delete payloads.
-        model.payloadCleaner = nil
+        // Post-install payload cleanup offer (unselected engines' staged packages).
+        model.payloadCleaner = EnginePayloadCleaner()
         return model
     }
 

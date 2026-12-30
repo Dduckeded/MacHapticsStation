@@ -1,11 +1,16 @@
 import Foundation
 
 struct WineFetcher {
-    // Same primary and fallback releases as FlydigiLoopback/Installer/install.zsh.
+    // Wine Staging 11.18's IOHID backend drops the APEX 6 vendor interfaces
+    // (usage pages 0xFFA0 / 0xFFEE) as "not a joystick or gamepad", so the
+    // xHaptics engine never sees the pad. 11.19+ publishes those interfaces as
+    // hidraw devices. Do not fall back to 11.18.
     private static let releases: [(version: String, bytes: Int64)] = [
         ("11.20", 227_975_304),
-        ("11.18", 193_105_336),
     ]
+    /// First Wine release whose macOS IOHID backend exposes Flydigi hidraw.
+    private static let minimumHidrawMajor = 11
+    private static let minimumHidrawMinor = 19
 
     func fetch(in directory: URL, onProgress: (String, EngineDownloadProgress) -> Void) async throws -> URL {
         var failures: [String] = []
@@ -57,6 +62,27 @@ struct WineFetcher {
             && files.isExecutableFile(atPath: wine.appending(path: "bin/wineserver").path)
             && files.fileExists(atPath: wine.appending(path: "lib/wine/x86_64-unix/winecoreaudio.so").path)
             && files.fileExists(atPath: wine.appending(path: "share/wine/nls/l_intl.nls").path)
+            && isHidrawCapable(wine)
+    }
+
+    /// Reads `share/wine/wine.inf` (`Version: Wine 11.20`) so install checks stay cheap.
+    static func isHidrawCapable(_ wine: URL) -> Bool {
+        guard let version = releaseVersion(wine) else { return false }
+        if version.major != minimumHidrawMajor { return version.major > minimumHidrawMajor }
+        return version.minor >= minimumHidrawMinor
+    }
+
+    static func releaseVersion(_ wine: URL) -> (major: Int, minor: Int)? {
+        let inf = wine.appending(path: "share/wine/wine.inf")
+        guard let text = try? String(contentsOf: inf, encoding: .utf8) else { return nil }
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let range = line.range(of: "Version: Wine ") else { continue }
+            let token = line[range.upperBound...].split(separator: " ").first.map(String.init) ?? ""
+            let parts = token.split(separator: ".")
+            guard parts.count >= 2, let major = Int(parts[0]), let minor = Int(parts[1]) else { return nil }
+            return (major, minor)
+        }
+        return nil
     }
 
     static func canRunSetup(_ wine: URL) -> Bool {
