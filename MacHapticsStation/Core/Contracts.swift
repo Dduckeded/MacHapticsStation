@@ -117,3 +117,23 @@ struct AppSettings: Codable {
     var installedEngines: [EngineChoice] = []
     var setupCompleted: Bool = false
 }
+
+// MARK: - Engine install payload cleanup
+//
+// Engines not chosen during setup may still have staged/downloaded install
+// payloads on disk; the completion page offers to delete them.
+
+struct EnginePayload: Identifiable, Hashable {
+    var id: String
+    var engine: EngineChoice
+    var sizeBytes: Int64
+}
+
+/// Inspects and deletes install payloads for engines the user did NOT install.
+protocol EnginePayloadCleaning: AnyObject {
+    /// Which payloads currently exist on disk for the given engines.
+    func deletablePayloads(for unselected: Set<EngineChoice>) -> [EnginePayload]
+    /// Deletes the given payloads; returns the number of bytes freed.
+    @discardableResult
+    func deletePayloads(_ payloads: [EnginePayload]) throws -> Int64
+}

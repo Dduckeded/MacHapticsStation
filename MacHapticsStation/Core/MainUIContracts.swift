@@ -233,14 +233,16 @@ enum GameInputBackend: String, Codable, CaseIterable, Identifiable {
 }
 
 /// A launchable game with per-engine support hints for the UI.
+/// Badges only — no explanatory subtitle text per product decision.
 struct GameEntry: Identifiable, Hashable {
     var id: String
     var name: String
     var bundleURL: URL
-    /// "✓ 已生成强化引擎适配" / "✗ 尚未适配，点击左下角强化引擎生成" style notes.
-    /// (No Flydigi indicator: the X-Haptics engine works with any game that
-    /// has sound, so per-game support detection is unnecessary.)
-    var enhancedSupportNote: String?
+    /// True when Flydigi officially optimized vibration for this game
+    /// (the engine's per-game configuration list).
+    var flydigiOptimized: Bool = false
+    /// True when an enhanced-engine profile exists for this game.
+    var enhancedAdapted: Bool = false
     /// Per-game virtual gamepad injection choice (default: automatic).
     var inputBackend: GameInputBackend = .auto
 }
