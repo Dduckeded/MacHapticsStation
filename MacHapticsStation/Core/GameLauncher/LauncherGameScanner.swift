@@ -67,10 +67,15 @@ enum LaunchableGameScanner {
         }
         for url in spotlightGames() { add(url) }
         // Discovery is done; join the engine catalog fetch (bounded) and set
-        // the per-game Flydigi optimization flags.
+        // the per-game Flydigi support level. Engine availability is checked
+        // once per scan (install completeness + process presence).
         let engineGames = engineCatalog.resolve()
+        let engineAvailable = Self.flydigiEngineAvailable()
         for (url, keys) in flydigiKeys {
-            found[url]?.flydigiOptimized = FlydigiGameMatcher.isOptimized(gameKeys: keys, catalog: engineGames)
+            found[url]?.flydigiSupport = Self.flydigiSupport(
+                official: FlydigiGameMatcher.isOptimized(gameKeys: keys, catalog: engineGames),
+                engineAvailable: engineAvailable
+            )
         }
         return found.values.sorted {
             let comparison = $0.name.localizedStandardCompare($1.name)
@@ -96,6 +101,19 @@ enum LaunchableGameScanner {
         return candidates.first {
             !["uninstall", "setup", "uninstaller"].contains(where: $0.lastPathComponent.lowercased().contains)
         } ?? candidates.first
+    }
+
+    /// True when the Flydigi engine can serve generic audio haptics: the local
+    /// install is complete, or the engine process is currently running.
+    static func flydigiEngineAvailable() -> Bool {
+        XHapticsInstallConfig.current.isComplete || XHapticsLauncher.engineRunning()
+    }
+
+    /// Maps catalog match + engine availability onto the launch-page badge.
+    /// Unavailable engine wins: every game is `.incompatible` in that case.
+    static func flydigiSupport(official: Bool, engineAvailable: Bool) -> FlydigiSupport {
+        guard engineAvailable else { return .incompatible }
+        return official ? .official : .compatible
     }
 
     /// OJD keys launch settings by application bundle ID, or resolved executable path without one.
