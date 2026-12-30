@@ -33,21 +33,21 @@ final class StubGameLauncher: @preconcurrency GameLaunching {
         GameEntry(
             id: "stub.racing", name: "Asphalt Demo",
             bundleURL: URL(fileURLWithPath: "/Applications/Asphalt Demo.app"),
-            flydigiOptimized: true,
+            flydigiSupport: .official,
             enhancedAdapted: false,
             inputBackend: .auto
         ),
         GameEntry(
             id: "stub.shooter", name: "Star Shooter",
             bundleURL: URL(fileURLWithPath: "/Applications/Star Shooter.app"),
-            flydigiOptimized: false,
+            flydigiSupport: .compatible,
             enhancedAdapted: true,
             inputBackend: .steamSdl
         ),
         GameEntry(
             id: "stub.platformer", name: "像素冒险",
             bundleURL: URL(fileURLWithPath: "/Applications/Pixel Adventure.app"),
-            flydigiOptimized: false,
+            flydigiSupport: .incompatible,
             enhancedAdapted: false,
             inputBackend: .legacyUnity
         ),

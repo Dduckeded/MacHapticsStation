@@ -109,7 +109,7 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
             // Tighter than the row's own spacing, to leave room for the game name.
             HStack(spacing: 6) {
                 supportBadge("强化引擎", supported: game.enhancedAdapted, help: "是否已生成强化引擎适配档案")
-                supportBadge("飞智引擎", supported: game.flydigiOptimized, help: "飞智官方是否为该游戏提供专项震动优化")
+                flydigiBadge(game.flydigiSupport)
             }
 
             backendMenu(game)
@@ -163,6 +163,18 @@ struct LaunchGamePage<Launcher: GameLaunching>: View {
         Badge(text: "\(engine) \(supported ? "✓" : "✗")", color: supported ? .green : .secondary)
             .help(help)
             .accessibilityLabel("\(engine)：\(supported ? "是" : "否")")
+    }
+
+    /// Three states, told apart by symbol as well as color.
+    private func flydigiBadge(_ support: FlydigiSupport) -> some View {
+        let (symbol, color, help, state): (String, Color, String, String) = switch support {
+        case .official: ("✓", .green, "飞智官方为该游戏提供专项震动优化", "专项优化")
+        case .compatible: ("◐", .yellow, "未专项优化，通用音频震动模式可正常使用", "通用模式可用")
+        case .incompatible: ("✗", .red, "飞智引擎不可用（未安装或驱动不完整）", "不可用")
+        }
+        return Badge(text: "飞智引擎 \(symbol)", color: color)
+            .help(help)
+            .accessibilityLabel("飞智引擎：\(state)")
     }
 
     private func optionCard(_ group: LauncherOptionGroup) -> some View {
