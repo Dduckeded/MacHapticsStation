@@ -24,11 +24,18 @@ if [[ -d "$payloads" ]]; then
   cp -R "$payloads"/. "$app/Contents/Resources/payloads/"
   [[ -e "$app/Contents/Resources/payloads/ffmpeg-audio-minimal" ]] || { print -u2 "Missing bundled payload: ffmpeg-audio-minimal"; exit 1; }
   ls "$app/Contents/Resources/payloads"/ojd-*.zip >/dev/null 2>&1 || { print -u2 "Missing bundled payload: ojd-<version>.zip"; exit 1; }
-  # The bundled pre-pruned Wine payload (single tar.xz or split parts) is
-  # optional so dev checkouts without the big payload still build; without
-  # it the installer falls back to the GitHub download.
-  ls "$app/Contents/Resources/payloads"/wine-staging-*-pruned.tar.xz* >/dev/null 2>&1 \
-    || print -u2 "warning: no bundled Wine payload — Wine installs will download from GitHub"
+  # The bundled pre-pruned Wine payload lives outside git (100MB file limit);
+  # it ships as the release asset below. Download it on demand for dev builds.
+  if ! ls "$app/Contents/Resources/payloads"/wine-staging-*-pruned.tar.xz* >/dev/null 2>&1; then
+    wine_payload_url="https://github.com/Dduckeded/MacHapticsStation/releases/download/build-deps/wine-staging-11.20-pruned.tar.xz"
+    print "downloading bundled Wine payload from release asset…"
+    if curl -fL --retry 3 -o "$payloads/wine-staging-11.20-pruned.tar.xz" "$wine_payload_url"; then
+      cp "$payloads/wine-staging-11.20-pruned.tar.xz" "$app/Contents/Resources/payloads/"
+    else
+      rm -f "$payloads/wine-staging-11.20-pruned.tar.xz"
+      print -u2 "warning: no bundled Wine payload — Wine installs will download from GitHub"
+    fi
+  fi
 else
   print -u2 "warning: Resources/payloads/ not found — the app will fall back to downloads"
 fi
