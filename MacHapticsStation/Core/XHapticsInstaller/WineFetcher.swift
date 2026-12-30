@@ -1,16 +1,22 @@
 import Foundation
 
 struct WineFetcher {
-    // Wine Staging 11.18's IOHID backend drops the APEX 6 vendor interfaces
-    // (usage pages 0xFFA0 / 0xFFEE) as "not a joystick or gamepad", so the
-    // xHaptics engine never sees the pad. 11.19+ publishes those interfaces as
-    // hidraw devices. Do not fall back to 11.18.
+    // Upstream Wine (11.18, 11.19 AND 11.20 — dlls/winebus.sys/bus_iohid.c)
+    // drops HID interfaces whose usage page is not GENERIC (1) with a
+    // joystick/gamepad usage, so controllers exposing vendor pages (>= 0xFF00)
+    // — e.g. the APEX 6's 0xFFA0/0xFFEE force-feedback interfaces — never
+    // reach the engine. Upstream has NOT fixed this in any release; the
+    // installer binary-patches winebus.so at install time
+    // (NativeBridge/winebus-patch) to accept vendor usage pages as hidraw.
+    // The patch is validated against this exact pinned build, so do not
+    // change the pinned version without re-deriving the patch offsets.
     private static let releases: [(version: String, bytes: Int64)] = [
         ("11.20", 227_975_304),
     ]
-    /// First Wine release whose macOS IOHID backend exposes Flydigi hidraw.
+    /// Minimum Wine version whose winebus.so the installer's patch supports.
+    /// Vendor-page hidraw support comes from our patch, not from upstream.
     private static let minimumHidrawMajor = 11
-    private static let minimumHidrawMinor = 19
+    private static let minimumHidrawMinor = 20
 
     func fetch(in directory: URL, onProgress: (String, EngineDownloadProgress) -> Void) async throws -> URL {
         var failures: [String] = []
@@ -66,6 +72,8 @@ struct WineFetcher {
     }
 
     /// Reads `share/wine/wine.inf` (`Version: Wine 11.20`) so install checks stay cheap.
+    /// True only for Wine versions the installer's winebus patch covers; the
+    /// vendor-HID hidraw support is our patch, not an upstream capability.
     static func isHidrawCapable(_ wine: URL) -> Bool {
         guard let version = releaseVersion(wine) else { return false }
         if version.major != minimumHidrawMajor { return version.major > minimumHidrawMajor }

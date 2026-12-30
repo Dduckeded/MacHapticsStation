@@ -34,9 +34,10 @@ struct EngineInstaller {
         }
         let prune = resources.appending(path: "prune-wine.sh")
         let audio = resources.appending(path: "winecoreaudio.so")
+        let winebusPatcher = resources.appending(path: "patch-winebus.sh")
         let bridge = resources.appending(path: "xinput-bridge")
         let xinput = resources.appending(path: "xinput1_4.dll")
-        guard [prune, audio, bridge, xinput].allSatisfy({ files.isReadableFile(atPath: $0.path) }) else {
+        guard [prune, audio, winebusPatcher, bridge, xinput].allSatisfy({ files.isReadableFile(atPath: $0.path) }) else {
             throw EngineError.message("应用缺少引擎桥接文件，请重新安装 Mac Haptics Station")
         }
         try files.createDirectory(at: work, withIntermediateDirectories: true)
@@ -65,6 +66,16 @@ struct EngineInstaller {
         } else {
             onProgress(0.45, "已找到本站的 Wine")
         }
+        try Task.checkCancellation()
+
+        // The vendor-HID patch (NativeBridge/winebus-patch) must be applied to
+        // every Wine tree before the engine boots — including trees installed
+        // before the patch existed. Without it Wine drops vendor usage pages
+        // (>= 0xFF00) and the engine never sees the pad's force-feedback
+        // interfaces. Idempotent; a version guard keeps future Wine bumps
+        // installable (warned, not failed).
+        onProgress(0.47, "正在应用手柄 HID 补丁")
+        try applyWinebusPatch(onProgress: onProgress, log: log)
         try Task.checkCancellation()
 
         // Both boot and setup must use the new prefix and must not import shell settings
@@ -128,6 +139,38 @@ struct EngineInstaller {
         try Data("installed\n".utf8).write(to: config.installMarker, options: .atomic)
         try? files.removeItem(at: work)
         onProgress(1, "飞智 X-Haptics 引擎已安装")
+    }
+
+    /// sha256 of the Wine Staging 11.20 winebus.so with the vendor-HID patch
+    /// applied — see NativeBridge/winebus-patch/README.md.
+    private static let patchedWinebusSHA256 = "35f546ef62b1551ae1ed059941e2534faa574867fb8ebe92b1eee4ae9b853e7f"
+
+    /// Applies the winebus vendor-HID patch to the installed Wine tree.
+    /// `patch-winebus.sh` is idempotent and verifies its own output; exit code
+    /// 2 means the stock module was not recognized (e.g. a future Wine bump),
+    /// in which case the stock module is kept and the install continues with
+    /// a warning instead of failing.
+    private func applyWinebusPatch(onProgress: (Double, String) -> Void, log: URL) throws {
+        let module = config.winebusModule
+        guard FileManager.default.isReadableFile(atPath: module.path) else {
+            throw EngineError.message("Wine 缺少 winebus.so，请查看 install.log")
+        }
+        let patcher = resources.appending(path: "patch-winebus.sh")
+        let status = try EngineTool.run("/bin/zsh", [patcher.path, module.path], log: log)
+        if status == 2 {
+            onProgress(0.48, "警告：Wine 与手柄 HID 补丁不匹配，已跳过（详见 install.log）")
+            return
+        }
+        guard status == 0 else {
+            throw EngineError.message("应用手柄 HID 补丁失败（退出码 \(status)），请查看 install.log")
+        }
+        // Independent verification that the live module now carries the patch.
+        onProgress(0.48, "正在验证手柄 HID 补丁")
+        guard let digest = EngineTool.output("/usr/bin/shasum", ["-a", "256", module.path])?
+                  .split(separator: " ").first.map(String.init),
+              digest == Self.patchedWinebusSHA256 else {
+            throw EngineError.message("手柄 HID 补丁校验失败，请查看 install.log")
+        }
     }
 
     private func copyAtomically(_ source: URL, to destination: URL) throws {

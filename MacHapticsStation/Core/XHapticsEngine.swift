@@ -103,6 +103,7 @@ struct XHapticsInstallConfig {
     var wineServer: URL { wineRoot.appending(path: "bin/wineserver") }
     var audioModule: URL { wineRoot.appending(path: "lib/wine/x86_64-unix/winecoreaudio.so") }
     var audioOriginal: URL { audioModule.deletingLastPathComponent().appending(path: "coreaudio-original.so") }
+    var winebusModule: URL { wineRoot.appending(path: "lib/wine/x86_64-unix/winebus.so") }
     var engineDir: URL { prefix.appending(path: "drive_c/Program Files/Flydigi/Engine") }
     var engineExecutable: URL { engineDir.appending(path: "xHaptics Engine.exe") }
     var xinputDLL: URL { engineDir.appending(path: "xinput1_4.dll") }

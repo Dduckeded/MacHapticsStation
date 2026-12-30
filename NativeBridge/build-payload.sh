@@ -27,4 +27,7 @@ xcrun clang -target x86_64-pc-windows-msvc -O2 -Wall -ffreestanding -fno-stack-p
 /usr/bin/codesign -s - -f "$payload/xinput-bridge" "$payload/winecoreaudio.so"
 [[ -s "$payload/xinput1_4.dll" ]] || { print -u2 "Missing Windows XInput bridge output"; exit 1; }
 cp "$src/prune-wine.sh" "$payload/prune-wine.sh"
+# Applied by EngineInstaller to the freshly extracted Wine tree; see
+# winebus-patch/README.md.
+cp "$src/winebus-patch/patch-winebus.sh" "$payload/patch-winebus.sh"
 cp "$src/LICENSE" "$payload/FlydigiLoopback-LICENSE.txt"
