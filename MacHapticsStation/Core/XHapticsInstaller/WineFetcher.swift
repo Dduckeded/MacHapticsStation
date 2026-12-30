@@ -10,6 +10,10 @@ struct WineFetcher {
     // (NativeBridge/winebus-patch) to accept vendor usage pages as hidraw.
     // The patch is validated against this exact pinned build, so do not
     // change the pinned version without re-deriving the patch offsets.
+    /// The Wine version bundled as a pre-pruned payload under
+    /// `Contents/Resources/payloads/` (see Resources/payloads/). Keep in sync
+    /// with `releases` — the bundled tree must satisfy the same patch pins.
+    static let pinnedVersion = "11.20"
     private static let releases: [(version: String, bytes: Int64)] = [
         ("11.20", 227_975_304),
     ]
@@ -60,6 +64,80 @@ struct WineFetcher {
         if files.fileExists(atPath: wine.path) { try files.removeItem(at: wine) }
         try files.moveItem(at: source, to: wine)
         try? files.removeItem(at: archive)
+    }
+
+    // MARK: Bundled payload
+
+    /// The pre-pruned Wine tree carried inside the .app
+    /// (`Contents/payloads/wine-staging-<version>-pruned.tar.xz`). GitHub
+    /// hard-limits single files at 100 MB, so larger payloads are shipped as
+    /// `split` parts (`.tar.xz.aa`, `.tar.xz.ab`, …) that are concatenated at
+    /// install time. Returns nil in dev builds without the payload — the
+    /// GitHub download then remains the install source.
+    static var bundledPayloadParts: [URL]? {
+        guard let payloads = Bundle.main.resourceURL?.appending(path: "payloads"),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: payloads.path) else { return nil }
+        let base = "wine-staging-\(pinnedVersion)-pruned.tar.xz"
+        if names.contains(base) { return [payloads.appending(path: base)] }
+        // Split payload: strictly ordered part suffixes (.aa, .ab, …).
+        let parts = names.filter { $0.hasPrefix("\(base).") }.sorted()
+        guard !parts.isEmpty else { return nil }
+        return parts.map { payloads.appending(path: $0) }
+    }
+
+    /// Installs Wine from the bundled pre-pruned payload — no network, no
+    /// re-prune (the payload already matches the installer's initial-prune
+    /// state: i386-windows and share/wine/nls kept, mono/gecko/gstreamer
+    /// removed). The tree is verified against the pinned version before it
+    /// replaces any existing install; the winebus patch and the prefix steps
+    /// run afterwards exactly as with a downloaded Wine.
+    func unpackBundled(_ parts: [URL], in directory: URL, to wine: URL, log: URL) throws {
+        let files = FileManager.default
+        let extraction = directory.appending(path: "wine-payload-extraction")
+        if files.fileExists(atPath: extraction.path) { try files.removeItem(at: extraction) }
+        try files.createDirectory(at: extraction, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: extraction) }
+
+        // A split payload is concatenated back into one archive first.
+        let archive: URL
+        if parts.count == 1 {
+            archive = parts[0]
+        } else {
+            archive = directory.appending(path: "wine-staging-\(Self.pinnedVersion)-pruned.tar.xz")
+            if files.fileExists(atPath: archive.path) { try files.removeItem(at: archive) }
+            guard files.createFile(atPath: archive.path, contents: nil) else {
+                throw EngineError.message("无法写入 Wine 解包临时文件")
+            }
+            let handle = try FileHandle(forWritingTo: archive)
+            do {
+                for part in parts {
+                    try handle.write(contentsOf: Data(contentsOf: part))
+                }
+                try handle.close()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+        }
+
+        try EngineTool.checked("/usr/bin/tar", ["-xJf", archive.path, "-C", extraction.path],
+                               label: "解包随附的 Wine", log: log)
+        let candidates = [extraction.appending(path: "wine")]
+            + (try? files.contentsOfDirectory(at: extraction, includingPropertiesForKeys: nil))!.compactMap { url in
+                url.lastPathComponent.hasPrefix("Wine") && url.pathExtension == "app"
+                    ? url.appending(path: "Contents/Resources/wine") : nil
+            }
+        guard let source = candidates.first(where: { Self.canRunSetup($0) }),
+              source.resolvingSymlinksInPath().path.hasPrefix(extraction.resolvingSymlinksInPath().path + "/") else {
+            throw EngineError.message("随附的 Wine 安装包缺少运行文件")
+        }
+        guard let version = Self.releaseVersion(source), version.major == 11, version.minor == 20 else {
+            throw EngineError.message("随附的 Wine 版本不符（应为 \(Self.pinnedVersion)）")
+        }
+
+        // The extracted tree is complete before it replaces any unfinished install.
+        if files.fileExists(atPath: wine.path) { try files.removeItem(at: wine) }
+        try files.moveItem(at: source, to: wine)
     }
 
     static func isUsable(_ wine: URL) -> Bool {

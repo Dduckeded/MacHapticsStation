@@ -19,3 +19,8 @@ ffmpeg-*.zip
 ffmpeg-*.tar.*
 !Resources/payloads/
 !Resources/payloads/**
+# The bundled pre-pruned Wine payload (single tar.xz or split .aa/.ab parts)
+# must stay tracked even though stray upstream wine downloads are ignored
+# above — the wine-staging-*-macos-x64.tar.xz pattern does not match the
+# -pruned payload name, and this negation keeps that guarantee explicit.
+!Resources/payloads/wine-staging-*-pruned.tar.xz*

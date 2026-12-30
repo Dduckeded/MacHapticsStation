@@ -57,11 +57,22 @@ struct EngineInstaller {
         var wineReplaced = false
         if !WineFetcher.isUsable(config.wineRoot) || (!prefixReady && !WineFetcher.canRunSetup(config.wineRoot)) {
             let wine = WineFetcher()
-            let archive = try await wine.fetch(in: work) { version, transfer in
-                onProgress(0.05 + 0.39 * transfer.fraction, "正在下载 Wine \(version)：\(transfer.byteStatus)")
+            // Bundled-first: release builds carry the pre-pruned Wine tree
+            // (Resources/payloads/wine-staging-<version>-pruned.tar.xz), so the
+            // normal install path never touches the network. The GitHub
+            // download below runs only when the app bundle has no payload
+            // (dev builds).
+            if let parts = WineFetcher.bundledPayloadParts {
+                onProgress(0.05, "正在解包随附的 Wine \(WineFetcher.pinnedVersion)（无需下载）")
+                try wine.unpackBundled(parts, in: work, to: config.wineRoot, log: log)
+                onProgress(0.45, "随附的 Wine 已就绪")
+            } else {
+                let archive = try await wine.fetch(in: work) { version, transfer in
+                    onProgress(0.05 + 0.39 * transfer.fraction, "正在下载 Wine \(version)：\(transfer.byteStatus)")
+                }
+                onProgress(0.45, "正在解压并精简 Wine")
+                try wine.unpack(archive, in: work, to: config.wineRoot, pruneScript: prune, log: log)
             }
-            onProgress(0.45, "正在解压并精简 Wine")
-            try wine.unpack(archive, in: work, to: config.wineRoot, pruneScript: prune, log: log)
             wineReplaced = true
         } else {
             onProgress(0.45, "已找到本站的 Wine")

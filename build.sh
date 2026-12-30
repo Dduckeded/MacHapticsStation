@@ -24,6 +24,11 @@ if [[ -d "$payloads" ]]; then
   cp -R "$payloads"/. "$app/Contents/Resources/payloads/"
   [[ -e "$app/Contents/Resources/payloads/ffmpeg-audio-minimal" ]] || { print -u2 "Missing bundled payload: ffmpeg-audio-minimal"; exit 1; }
   ls "$app/Contents/Resources/payloads"/ojd-*.zip >/dev/null 2>&1 || { print -u2 "Missing bundled payload: ojd-<version>.zip"; exit 1; }
+  # The bundled pre-pruned Wine payload (single tar.xz or split parts) is
+  # optional so dev checkouts without the big payload still build; without
+  # it the installer falls back to the GitHub download.
+  ls "$app/Contents/Resources/payloads"/wine-staging-*-pruned.tar.xz* >/dev/null 2>&1 \
+    || print -u2 "warning: no bundled Wine payload — Wine installs will download from GitHub"
 else
   print -u2 "warning: Resources/payloads/ not found — the app will fall back to downloads"
 fi
