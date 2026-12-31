@@ -98,7 +98,7 @@ Do not widen the range without evidence that a real controller needs it.
 | File | sha256 | size |
 | --- | --- | --- |
 | `winebus-11.20-stock.so` (reference copy of the stock Gcenx Wine Staging 11.20 module) | `003fa5eb84c9854667b57c71b7203ec75b512a302393473de28879b11ef315a6` | 85168 |
-| `winebus-11.20-hidraw-patched.so` (reference copy of the patched module) | `35f546ef62b1551ae1ed059941e2534faa574867fb8ebe92b1eee4ae9b853e7f` | 67168 |
+| `winebus-11.20-hidraw-patched.so` (reference copy of the patched module, **as signed on the dev machine** — see the verification note below) | `35f546ef62b1551ae1ed059941e2534faa574867fb8ebe92b1eee4ae9b853e7f` | 67168 |
 | `patch-winebus.sh` | deterministic patcher applied at install time | — |
 
 The reference binaries are kept in-repo for tests and future re-derivation;
@@ -123,12 +123,27 @@ binary as payload (like OJD/ffmpeg):
   adding a ~70 KB binary to the app and a second copy of the module that can
   drift from the Wine tree actually installed.
 
-`codesign -f -s -` re-signs the patched module, and the result is
-**deterministic**: patching the pinned stock module and re-signing reproduces
-`winebus-11.20-hidraw-patched.so` byte for byte (the signature identifier
-derives from the file name, hence the `winebus.so` name check in the script).
-The script verifies the patched sha256 before declaring success and restores
-the stock module on mismatch.
+`codesign -f -s -` re-signs the patched module, and the resulting signature
+blob is **not byte-reproducible across macOS / Xcode CLT versions**. The patch
+bytes themselves are deterministic, but the same patched module hashes to
+`35f546ef…` on the dev machine and to `9d68b50f…` on a user machine (this
+exact mismatch made an install fail at 47% with "手柄 HID 补丁校验失败" —
+the whole-file-sha verification has since been removed).
+
+**Verification is therefore byte-based, not hash-based.** A module counts as
+patched iff:
+
+1. all 6 patch sites (`0xadb`, `0xc87`, `0xd1e`, `0xc300`, `0xc340`,
+   `0xc380`) contain exactly the expected patch bytes, and
+2. its (ad-hoc) code signature verifies with `codesign --verify`.
+
+`patch-winebus.sh` applies this check both before patching (to recognize an
+already-patched module regardless of its machine-specific signature) and
+after patching (restoring the stock module from the `.orig` backup on
+mismatch). The installer (`EngineInstaller.applyWinebusPatch`) re-verifies
+the same 6 patch sites in Swift after the script exits 0. The stock guard is
+unchanged: a module that is neither patch-site-complete nor the exact pinned
+stock sha256/size is refused (exit `2`, nothing modified).
 
 ## Wiring
 
@@ -137,7 +152,7 @@ the stock module on mismatch.
 - `EngineInstaller.install()` runs it against
   `<Engine>/Wine/lib/wine/x86_64-unix/winebus.so` after any Wine tree
   (re)placement — including trees that were installed before this patch
-  existed — and re-verifies the patched hash as an install progress step.
+  existed — and re-verifies the 6 patch sites as an install progress step.
   Exit `2` (unrecognized stock module) is a warning, not a failure.
 - `WineFetcher` refuses Wine trees older than the pinned patch target so an
   unpatchable tree is re-downloaded instead of silently regressing.
@@ -146,6 +161,11 @@ the stock module on mismatch.
 
 ```zsh
 d=$(mktemp -d) && cp NativeBridge/winebus-patch/winebus-11.20-stock.so "$d/winebus.so"
-zsh NativeBridge/winebus-patch/patch-winebus.sh "$d/winebus.so"
-shasum -a 256 "$d/winebus.so"   # → 35f546ef… (byte-identical to the reference)
+zsh NativeBridge/winebus-patch/patch-winebus.sh "$d/winebus.so"        # → patched OK
+zsh NativeBridge/winebus-patch/patch-winebus.sh "$d/winebus.so"        # → already patched
+# The patched file's whole-file sha256 is machine-dependent (ad-hoc
+# signature); verify the patch sites instead:
+for off in 0xadb 0xc87 0xd1e 0xc300 0xc340 0xc380; do
+  xxd -s $((off)) -l 4 -p "$d/winebus.so"
+done
 ```

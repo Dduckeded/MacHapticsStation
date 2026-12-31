@@ -152,9 +152,50 @@ struct EngineInstaller {
         onProgress(1, "飞智 X-Haptics 引擎已安装")
     }
 
-    /// sha256 of the Wine Staging 11.20 winebus.so with the vendor-HID patch
-    /// applied — see NativeBridge/winebus-patch/README.md.
-    private static let patchedWinebusSHA256 = "35f546ef62b1551ae1ed059941e2534faa574867fb8ebe92b1eee4ae9b853e7f"
+    /// Patch sites (file offset, expected bytes) written into the Wine
+    /// Staging 11.20 winebus.so — see NativeBridge/winebus-patch/README.md.
+    /// The patched module is verified by these bytes, NOT by whole-file
+    /// sha256: the patcher re-signs ad hoc with `codesign -f -s -`, and that
+    /// signature blob varies across macOS / Xcode CLT versions (observed in
+    /// the wild: the same patch bytes hash to 35f546ef… on the dev machine
+    /// and 9d68b50f… on a user machine). The patch bytes themselves are
+    /// deterministic.
+    private static let winebusPatchSites: [(offset: Int, hex: String)] = [
+        (0xadb, "e920b8000090909090"),
+        (0xc87, "e9b4b6000090909090"),
+        (0xd1e, "e95db60000"),
+        (0xc300, "440fb775d4664181fe00ff730c664183fe0174054530f6eb0341b601e9c847ffff"),
+        (0xc340, "664181fe00ff730b4584e60f84064affff9090e93849ffff"),
+        (0xc380, "664181fe00ff730b4584e60f84c649ffff9090e98b49ffff"),
+    ]
+
+    /// Decodes an even-length lowercase hex string to bytes; nil on bad input.
+    private static func bytes(fromHex hex: String) -> [UInt8]? {
+        guard hex.count % 2 == 0, !hex.isEmpty else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
+    }
+
+    /// True iff every patch site in the module contains the expected bytes.
+    private static func winebusPatchSitesMatch(_ module: URL) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: module)
+        defer { try? handle.close() }
+        for site in winebusPatchSites {
+            guard let expected = bytes(fromHex: site.hex) else { return false }
+            try handle.seek(toOffset: UInt64(site.offset))
+            guard let actual = try handle.read(upToCount: expected.count),
+                  actual == Data(expected) else { return false }
+        }
+        return true
+    }
 
     /// Applies the winebus vendor-HID patch to the installed Wine tree.
     /// `patch-winebus.sh` is idempotent and verifies its own output; exit code
@@ -175,11 +216,12 @@ struct EngineInstaller {
         guard status == 0 else {
             throw EngineError.message("应用手柄 HID 补丁失败（退出码 \(status)），请查看 install.log")
         }
-        // Independent verification that the live module now carries the patch.
+        // Independent verification that the live module now carries the
+        // patch: read the bytes at every patch site and compare. Whole-file
+        // sha256 cannot be used — the ad-hoc code signature applied by the
+        // patcher varies across macOS / Xcode CLT versions.
         onProgress(0.48, "正在验证手柄 HID 补丁")
-        guard let digest = EngineTool.output("/usr/bin/shasum", ["-a", "256", module.path])?
-                  .split(separator: " ").first.map(String.init),
-              digest == Self.patchedWinebusSHA256 else {
+        guard try Self.winebusPatchSitesMatch(module) else {
             throw EngineError.message("手柄 HID 补丁校验失败，请查看 install.log")
         }
     }
