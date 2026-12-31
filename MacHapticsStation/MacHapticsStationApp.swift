@@ -1,11 +1,21 @@
 import SwiftUI
+import AppKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        XHapticsLauncher.cancelPrewarm()
+    }
+}
 
 @main
 struct MacHapticsStationApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var root: RootModel
 
     init() {
         _root = StateObject(wrappedValue: Self.makeRoot())
+        // Warm Wine/Rosetta/prefix off the main thread when X-Haptics is installed.
+        XHapticsLauncher.prewarmAtLaunch()
     }
 
     var body: some Scene {

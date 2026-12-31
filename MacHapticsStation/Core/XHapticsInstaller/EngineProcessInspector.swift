@@ -27,6 +27,14 @@ struct EngineProcessInspector {
         })
     }
 
+    /// True when this install's wineserver is already serving the prefix.
+    func serverRunning() -> Bool {
+        let server = config.wineServer.path
+        return processes().contains { _, command in
+            command == server || command.hasPrefix(server + " ")
+        }
+    }
+
     func portState() -> PortState {
         guard !canBindPort() else { return .available }
         let output = EngineTool.output("/usr/sbin/lsof",

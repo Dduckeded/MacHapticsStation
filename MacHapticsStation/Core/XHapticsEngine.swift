@@ -118,7 +118,8 @@ struct XHapticsInstallConfig {
         return [wineRoot, wineBinary, wineServer, prefix, bridge, engineDir, engineExecutable,
                 xinputDLL, audioModule, audioOriginal, installMarker,
                 support.appending(path: "install.log"), support.appending(path: ".install-work"),
-                support.appending(path: "loopback.log"), support.appending(path: "xinput-bridge.log")].allSatisfy {
+                support.appending(path: "loopback.log"), support.appending(path: "xinput-bridge.log"),
+                support.appending(path: "prewarm.log")].allSatisfy {
             $0.resolvingSymlinksInPath().path.hasPrefix(expected + "/")
         }
     }
@@ -161,23 +162,102 @@ struct XHapticsInstallConfig {
 
 // MARK: - Process management
 
+/// Tracks the in-flight `wineserver -p` prewarm so launch, settings refresh,
+/// and a real engine start share one process and never overlap a second copy.
+private final class WinePrewarm: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var process: Process?
+    private var active = false
+
+    /// Marks prewarm as running. Returns false when another caller already owns it.
+    func claim() -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        if active { return false }
+        active = true
+        process = nil
+        return true
+    }
+
+    func attach(_ process: Process) {
+        condition.lock()
+        self.process = process
+        condition.unlock()
+    }
+
+    func finish() {
+        condition.lock()
+        process = nil
+        active = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func waitUntilIdle() {
+        condition.lock()
+        while active { condition.wait() }
+        condition.unlock()
+    }
+
+    func terminateIfRunning() {
+        condition.lock()
+        let running = process
+        condition.unlock()
+        if let running, running.isRunning { running.terminate() }
+    }
+}
+
 enum XHapticsLauncher {
     private static let config = XHapticsInstallConfig.current
     private static let inspector = EngineProcessInspector(config: config)
+    private static let prewarm = WinePrewarm()
     static let foreignInstanceMessage = "端口 18757 已被其他进程占用（可能是另一个飞智引擎实例），请先停止它"
 
     static func engineRunning() -> Bool { !inspector.enginePIDs().isEmpty }
 
+    /// Kick off Wine/Rosetta/prefix warmup after launch. No-ops when the
+    /// X-Haptics engine is not installed, and never blocks the caller.
+    static func prewarmAtLaunch() {
+        guard config.isComplete else { return }
+        Task.detached(priority: .utility) { warmServer() }
+    }
+
+    /// Starts a persistent wineserver for this prefix (`wineserver -p`).
+    /// Does not launch the Flydigi engine UI. Safe to call from any thread.
     static func warmServer() {
-        guard config.isComplete, let lock = try? EngineFileLock(config.lockFile) else { return }
+        guard config.isComplete else { return }
+        if inspector.serverRunning() { return }
+        if !prewarm.claim() {
+            prewarm.waitUntilIdle()
+            return
+        }
+        defer { prewarm.finish() }
+        // Serialize with install/start/stop. If a real start already holds the
+        // lock, skip: that path warms the server itself.
+        guard let lock = try? EngineFileLock(config.lockFile) else { return }
         defer { lock.unlock() }
         guard inspector.portState() != .foreign else { return }
-        _ = try? EngineTool.run(config.wineServer.path, ["-p"], environment: config.wineEnvironment, cwd: config.support)
+        if inspector.serverRunning() { return }
+        runPrewarm()
+    }
+
+    /// Lets a real engine start/stop absorb an in-flight prewarm instead of
+    /// failing the non-blocking engine lock.
+    static func waitForPrewarm() {
+        prewarm.waitUntilIdle()
+    }
+
+    /// Stops the wineserver launcher if the app quits mid-prewarm. A wineserver
+    /// that has already daemonized is left running, matching FlydigiLoopback.
+    static func cancelPrewarm() {
+        prewarm.terminateIfRunning()
     }
 
     static func start() throws {
+        waitForPrewarm()
         try refuseForeignListener()
         guard config.isComplete else { throw EngineError.message("本站尚未安装飞智 X-Haptics 引擎") }
+        warmServer()
         let lock = try EngineFileLock(config.lockFile)
         defer { lock.unlock() }
         try refuseForeignListener()
@@ -219,6 +299,7 @@ enum XHapticsLauncher {
     }
 
     static func stop(killServer: Bool = false) {
+        waitForPrewarm()
         guard config.isComplete, let lock = try? EngineFileLock(config.lockFile) else { return }
         defer { lock.unlock() }
         let initial = inspector.enginePIDs().union(inspector.bridgePIDs())
@@ -237,6 +318,45 @@ enum XHapticsLauncher {
         let updated = data.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(fromByteOffset: 22, as: UInt64.self)) }
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         return now >= updated && now - updated < 2000
+    }
+
+    private static func runPrewarm() {
+        let log = config.support.appending(path: "prewarm.log")
+        let task = Process()
+        task.executableURL = config.wineServer
+        task.arguments = ["-p"]
+        task.environment = config.wineEnvironment
+        task.currentDirectoryURL = config.support
+        task.standardInput = FileHandle.nullDevice
+        let logged = openLog(log)
+        let output = logged ?? FileHandle.nullDevice
+        defer { if logged != nil { try? output.close() } }
+        task.standardOutput = output
+        task.standardError = output
+        prewarm.attach(task)
+        do {
+            try task.run()
+            task.waitUntilExit()
+            appendLog(output, "wineserver -p exited \(task.terminationStatus)\n")
+        } catch {
+            appendLog(output, "wineserver -p failed: \(error.localizedDescription)\n")
+        }
+    }
+
+    private static func openLog(_ log: URL) -> FileHandle? {
+        if !FileManager.default.fileExists(atPath: log.path) {
+            _ = FileManager.default.createFile(atPath: log.path, contents: nil)
+        }
+        guard let handle = try? FileHandle(forWritingTo: log) else { return nil }
+        _ = try? handle.seekToEnd()
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        appendLog(handle, "[\(stamp)] wineserver -p\n")
+        return handle
+    }
+
+    private static func appendLog(_ handle: FileHandle, _ text: String) {
+        guard handle !== FileHandle.nullDevice, let data = text.data(using: .utf8) else { return }
+        try? handle.write(contentsOf: data)
     }
 
 }
