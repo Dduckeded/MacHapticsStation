@@ -55,8 +55,9 @@ enum BuildProfile {
         for entry in parsedNames { semantics.record(entry.name) }
         var trainingFiles: [AudioTrainingFile] = []
         for asset in scan[.looseAudio] + scan[.wwiseMedia] {
-            let name = asset.url.deletingPathExtension().lastPathComponent
-            let category = semantics.record(name)
+            // Path-aware label (P0.1): the file's path relative to the scan
+            // root, so `music/Snowy` keeps its `music` token.
+            let category = semantics.record(asset.relativePath)
             trainingFiles.append(AudioTrainingFile(url: asset.url, category: category))
         }
         let training = try FeatureTrainer.train(trainingFiles)
@@ -88,6 +89,7 @@ enum BuildProfile {
         for kind in GameAudioKind.allCases {
             print("  \(kind.rawValue): \(scan[kind].count)")
         }
+        if !scan.rmdpPacks.isEmpty { print("Northlight packs detected: \(scan.rmdpPacks.count)") }
         if !scan.winePrefixes.isEmpty { print("Wine prefixes detected: \(scan.winePrefixes.count)") }
         if scan.unreadableEntries > 0 { print("Unreadable scan entries: \(scan.unreadableEntries)") }
         if unreadableBanks > 0 { print("Unreadable banks: \(unreadableBanks)") }

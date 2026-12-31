@@ -3,6 +3,8 @@ import Foundation
 enum WwiseBankParser {
     private static let nameLimit = 2_000
     private static let fallbackNameLength = 128
+    /// Upper bound on embedded media files extracted from one bank.
+    private static let mediaLimit = 10_000
 
     static func parse(_ url: URL) throws -> [BankSoundName] {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -152,5 +154,67 @@ enum WwiseBankParser {
             previousLowercase = lowercase
         }
         return hasLetter && (hasSeparator || hasCamelCase)
+    }
+
+    // MARK: - Embedded media extraction (DIDX/DATA)
+
+    /// One WEM file embedded in a bank's DATA chunk.
+    struct EmbeddedMedia: Equatable {
+        /// Wwise object/media ID (banks reference it by this number).
+        let id: UInt32
+        /// File name (`<bank stem>-<id>.wem`) inside the extraction directory.
+        let fileName: String
+        let url: URL
+    }
+
+    /// Extracts the WEM files embedded in a bank's DIDX/DATA chunks into
+    /// `directory` and returns them. Bank versions newer than 26 store the
+    /// DIDX index as 12-byte records — media ID, offset relative to the DATA
+    /// chunk payload, size; older banks and banks without media yield an
+    /// empty list. Parse problems are treated as "no media" (the name
+    /// parser reports bank-level failures separately).
+    static func extractEmbeddedMedia(from bankURL: URL, to directory: URL) -> [EmbeddedMedia] {
+        guard let data = try? Data(contentsOf: bankURL, options: .mappedIfSafe) else { return [] }
+        return data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [EmbeddedMedia] in
+            var version: Int?
+            var didxRanges: [Range<Int>] = []
+            var dataRanges: [Range<Int>] = []
+            var reader = BankReader(bytes)
+            while let chunk = reader.chunk() {
+                switch chunk.id {
+                case "BKHD":
+                    var header = BankReader(bytes, range: chunk.payload)
+                    version = header.uint32()
+                case "DIDX":
+                    didxRanges.append(chunk.payload)
+                case "DATA":
+                    dataRanges.append(chunk.payload)
+                default: break
+                }
+            }
+            // Only banks that carry a DIDX+DATA pair have embedded media,
+            // and only versions newer than 26 use the 12-byte DIDX records.
+            guard !didxRanges.isEmpty, didxRanges.count <= dataRanges.count,
+                  let version, version > 26 else { return [] }
+
+            let stem = bankURL.deletingPathExtension().lastPathComponent
+            var media: [EmbeddedMedia] = []
+            for (index, didx) in didxRanges.enumerated() {
+                let dataPayload = dataRanges[index]
+                var indexReader = BankReader(bytes, range: didx)
+                while indexReader.remaining >= 12, media.count < mediaLimit {
+                    guard let id = indexReader.uint32(), let offset = indexReader.uint32(),
+                          let size = indexReader.uint32() else { break }
+                    guard size > 0, offset < dataPayload.count,
+                          offset + size <= dataPayload.count else { continue }
+                    let range = dataPayload.lowerBound + offset..<dataPayload.lowerBound + offset + size
+                    let fileName = "\(stem)-\(id).wem"
+                    let url = directory.appending(path: fileName)
+                    guard (try? Data(bytes[range]).write(to: url, options: .atomic)) != nil else { continue }
+                    media.append(EmbeddedMedia(id: UInt32(id), fileName: fileName, url: url))
+                }
+            }
+            return media
+        }
     }
 }

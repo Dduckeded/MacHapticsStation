@@ -1,9 +1,25 @@
 # NOTICE — ffmpeg binary (enhanced engine 强化引擎)
 
 Mac Haptics Station **bundles a minimal LGPL-configured ffmpeg build** so the
-enhanced engine's offline analyzer can decode Ogg/Vorbis, FLAC and best-effort
-Wwise `.wem` audio that AVFoundation cannot read — without downloading
-anything at install time.
+enhanced engine's offline analyzer can decode Ogg/Vorbis and FLAC audio that
+AVFoundation cannot read — without downloading anything at install time.
+
+## What the bundled build can and cannot decode
+
+* **Decodes**: Ogg/Vorbis (`.ogg`, `.oga`), FLAC (`.flac`), and WAV/PCM
+  (`.wav`, `.caf`, `.aiff`/`.aif`, `.mp3`, `.m4a` go through AVFoundation).
+* **Wwise `.wem` — PCM only, best-effort**: the bundled build has **no Wwise
+  WEM demuxer**. A `.wem` file is a RIFF/WAVE variant; the plain `wav`
+  demuxer happens to read **PCM-based WEMs** (plain integer PCM in a RIFF
+  container), so those decode. **Wwise Vorbis WEMs — audio format tag
+  `0xFFFF`, the kind modern Wwise games actually ship, e.g. every `.wem` in
+  Control Ultimate Edition — are NOT decodable** by this build (no Wwise
+  Vorbis codec, no `wem` demuxer). The analyzer attempts them, counts each
+  failure as a skipped file in its status line, and continues. Decoding
+  Wwise Vorbis WEMs would require a ww2ogg-style remux and a different
+  ffmpeg build; that is a separate future task.
+* The full ffmpeg system/evermeet builds have the same limitation for
+  fmt-tag-`0xFFFF` WEMs unless they were compiled with a Wwise demuxer.
 
 ## Bundled build (the normal path)
 

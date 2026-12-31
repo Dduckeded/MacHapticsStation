@@ -7,6 +7,25 @@ struct AudioTrainingFile {
     let category: HapticCategory
 }
 
+/// Per-file outcome of a feature-extraction attempt, mirroring the counters
+/// `FeatureTrainingResult` tracks for whole batches.
+enum AudioFeatureOutcome: Equatable {
+    case vectors(Int)
+    case unsupportedExtension(String)
+    case ffmpegSkipped(String)
+    case decodeFailed
+    case noUsableFrames
+
+    var isVectors: Bool { if case .vectors = self { return true }; return false }
+}
+
+struct AudioFileFeatures {
+    /// Quality-gated frame vectors (29-dim, `AudioFeatureSpec`), capped by
+    /// the per-file reservoir limit.
+    var vectors: [[Float]] = []
+    var outcome: AudioFeatureOutcome = .noUsableFrames
+}
+
 struct FeatureTrainingResult {
     fileprivate(set) var prototypes: [String: [[Float]]] = [:]
     fileprivate(set) var decodedFiles = 0
@@ -20,12 +39,17 @@ struct FeatureTrainingResult {
 }
 
 enum FeatureTrainer {
-    private static let supportedExtensions = Set(["wav", "caf", "aiff", "mp3", "m4a"])
-    /// Extensions AVFoundation cannot read but ffmpeg can; `.wem` is
-    /// best-effort (many Wwise WEMs are Vorbis in a tweaked container that
-    /// stock ffmpeg rejects — those are skipped silently).
+    private static let supportedExtensions = Set(["wav", "caf", "aiff", "aif", "mp3", "m4a"])
+    /// Extensions AVFoundation cannot read but the ffmpeg binary can decode:
+    /// Ogg/Vorbis and FLAC. `.wem` is attempted best-effort — the BUNDLED
+    /// minimal ffmpeg has no Wwise WEM demuxer, so only PCM-in-RIFF WEMs
+    /// (which the plain wav demuxer happens to read) decode; Wwise Vorbis
+    /// WEMs (fmt tag 0xFFFF, e.g. all of Control's) always fail and are
+    /// counted as skipped, not errors (see docs/NOTICE-ffmpeg.md).
     private static let ffmpegExtensions = Set(["ogg", "oga", "flac", "wem"])
     private static let prototypeLimit = 200
+    /// Frame vectors kept per file by `features(inFile:ffmpeg:)`.
+    private static let perFileVectorLimit = 64
     private static let bufferFrames: AVAudioFrameCount = 8_192
 
     /// `ffmpeg` (optional) enables decoding of Ogg/Vorbis, FLAC and
@@ -36,24 +60,25 @@ enum FeatureTrainer {
         var reservoirs: [HapticCategory: PrototypeReservoir] = [:]
         let extractor = try ProfileFrameFeatures()
         for file in files {
-            let ext = file.url.pathExtension.lowercased()
-            var source = file.url
-            if !supportedExtensions.contains(ext) {
-                guard let ffmpeg, ffmpegExtensions.contains(ext) else {
-                    result.unsupportedFilesByExtension[ext, default: 0] += 1
-                    continue
-                }
-                do {
-                    source = try decodeWithFFmpeg(ffmpeg, from: file.url)
-                    result.ffmpegDecodedFilesByExtension[ext, default: 0] += 1
-                } catch {
-                    // Undecodable containers (e.g. some Wwise `.wem`) are
-                    // skipped silently — training continues without them.
-                    result.ffmpegSkippedFilesByExtension[ext, default: 0] += 1
-                    continue
-                }
+            try Task.checkCancellation()
+            let ext = effectiveExtension(of: file.url)
+            let resolved = try resolveSource(for: file.url, ffmpeg: ffmpeg)
+            var transcode: URL?
+            switch resolved {
+            case .unsupported:
+                result.unsupportedFilesByExtension[ext, default: 0] += 1
+                continue
+            case .undecodable:
+                result.ffmpegSkippedFilesByExtension[ext, default: 0] += 1
+                continue
+            case .direct:
+                break
+            case .transcode(let wav):
+                transcode = wav
+                result.ffmpegDecodedFilesByExtension[ext, default: 0] += 1
             }
-            defer { if source != file.url { try? FileManager.default.removeItem(at: source) } }
+            defer { if let transcode { try? FileManager.default.removeItem(at: transcode) } }
+            let source = transcode ?? file.url
 
             var reservoir = reservoirs[file.category] ?? PrototypeReservoir()
             var framer = SampleFramer()
@@ -80,6 +105,87 @@ enum FeatureTrainer {
             result.prototypes[category.rawValue] = reservoir.vectors
         }
         return result
+    }
+
+    /// Decodes one audio file and returns its quality-gated frame vectors,
+    /// capped at 64 per file by the same deterministic reservoir sampling
+    /// `train()` uses. Per-file problems (unsupported extension, undecodable
+    /// container, corrupt audio) are reported through the outcome instead
+    /// of thrown; only cancellation and setup failures throw. The caller
+    /// owns nothing — no temporary file outlives the call.
+    static func features(inFile url: URL, ffmpeg: URL? = nil) throws -> AudioFileFeatures {
+        try Task.checkCancellation()
+        let ext = effectiveExtension(of: url)
+        let resolved = try resolveSource(for: url, ffmpeg: ffmpeg)
+        var transcode: URL?
+        switch resolved {
+        case .unsupported:
+            return AudioFileFeatures(vectors: [], outcome: .unsupportedExtension(ext))
+        case .undecodable:
+            return AudioFileFeatures(vectors: [], outcome: .ffmpegSkipped(ext))
+        case .direct:
+            break
+        case .transcode(let wav):
+            transcode = wav
+        }
+        defer { if let transcode { try? FileManager.default.removeItem(at: transcode) } }
+        let source = transcode ?? url
+
+        let extractor = try ProfileFrameFeatures()
+        var reservoir = PrototypeReservoir(limit: perFileVectorLimit)
+        var framer = SampleFramer()
+        extractor.reset()
+        func accept(_ samples: UnsafePointer<Float>) {
+            let features = extractor.vector(samples)
+            guard features[27] >= 0.02, features.allSatisfy(\.isFinite) else { return }
+            reservoir.insert(features)
+        }
+        do {
+            try readMono(source) { framer.append($0, frame: accept) }
+            framer.finish(frame: accept)
+        } catch {
+            // Unreadable/corrupt file: no vectors, but not a build-stopping error.
+            return AudioFileFeatures(vectors: [], outcome: .decodeFailed)
+        }
+        return AudioFileFeatures(
+            vectors: reservoir.vectors,
+            outcome: reservoir.vectors.isEmpty ? .noUsableFrames : .vectors(reservoir.vectors.count)
+        )
+    }
+
+    /// Where a training file's decodable audio comes from.
+    private enum ResolvedSource {
+        /// The file itself (AVFoundation reads it directly).
+        case direct
+        /// A temporary 48 kHz mono WAV transcoded by ffmpeg (caller deletes).
+        case transcode(URL)
+        /// The extension is not decodable at all.
+        case unsupported
+        /// ffmpeg exists but could not decode the file (e.g. Wwise Vorbis WEM).
+        case undecodable
+    }
+
+    private static func resolveSource(for url: URL, ffmpeg: URL?) throws -> ResolvedSource {
+        let ext = effectiveExtension(of: url)
+        if supportedExtensions.contains(ext) { return .direct }
+        guard let ffmpeg, ffmpegExtensions.contains(ext) else { return .unsupported }
+        do {
+            return .transcode(try decodeWithFFmpeg(ffmpeg, from: url))
+        } catch {
+            return .undecodable
+        }
+    }
+
+    /// The file's extension, lowercased; extensionless files (e.g.
+    /// Minecraft's SHA-1-named asset objects) are identified by container
+    /// magic instead — `OggS` counts as ogg and decodes through ffmpeg.
+    static func effectiveExtension(of url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        if !ext.isEmpty { return ext }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 4) else { return "" }
+        return head == Data("OggS".utf8) ? "ogg" : ""
     }
 
     /// Decodes `input` to a temporary 48 kHz mono WAV via
@@ -232,14 +338,22 @@ enum FeatureTrainer {
         }
     }
 
-    private struct PrototypeReservoir {
+    /// Deterministic reservoir over feature frames. `limit` caps the retained
+    /// vectors (200 per `train()` batch; 64 per file for
+    /// `features(inFile:)`).
+    struct PrototypeReservoir {
         var seen = 0
         var vectors: [[Float]] = []
+        private let limit: Int
         private var state: UInt64 = 0xD4EA_C620_9B12_A771
+
+        init(limit: Int = prototypeLimit) {
+            self.limit = max(1, limit)
+        }
 
         mutating func insert(_ vector: [Float]) {
             seen += 1
-            if vectors.count < prototypeLimit {
+            if vectors.count < limit {
                 vectors.append(vector)
             } else {
                 // Deterministic reservoir sampling: all frames, including late files,
@@ -249,7 +363,7 @@ enum FeatureTrainer {
                 random = (random ^ (random >> 27)) &* 0x94D0_49BB_1331_11EB
                 random ^= random >> 31
                 let index = Int(random % UInt64(seen))
-                if index < prototypeLimit { vectors[index] = vector }
+                if index < limit { vectors[index] = vector }
             }
         }
     }
