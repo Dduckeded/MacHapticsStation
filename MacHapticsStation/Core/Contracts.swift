@@ -73,7 +73,7 @@ enum EngineChoice: String, Codable, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .xhaptics: return "飞智官方音频振动方案，推荐使用飞智手柄时选择"
-        case .adaptive: return "通用振动方案，兼容性强"
+        case .adaptive: return "通过解包游戏获得更准确的震动反馈，支持的游戏少"
         }
     }
 }
