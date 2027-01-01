@@ -225,6 +225,10 @@ enum XHapticsLauncher {
     /// Starts a persistent wineserver for this prefix (`wineserver -p`).
     /// Does not launch the Flydigi engine UI. Safe to call from any thread.
     static func warmServer() {
+        // App-update path: bring the verbatim-copied components in step with
+        // the app bundle while nothing is running (no-op when hashes match).
+        // Best-effort — prewarm must never fail.
+        _ = try? EngineComponentSync().syncComponents()
         guard config.isComplete else { return }
         if inspector.serverRunning() { return }
         if !prewarm.claim() {
@@ -256,6 +260,12 @@ enum XHapticsLauncher {
     static func start() throws {
         waitForPrewarm()
         try refuseForeignListener()
+        // App-update path: replace stale or missing verbatim components
+        // (bridge, audio module, XInput DLL) with the bundled ones before
+        // anything launches. No-op unless the engine was installed before
+        // and is idle; repairs run before the completeness check so a
+        // missing component does not brick the start.
+        try EngineComponentSync().syncComponents()
         guard config.isComplete else { throw EngineError.message("本站尚未安装飞智 X-Haptics 引擎") }
         warmServer()
         let lock = try EngineFileLock(config.lockFile)
