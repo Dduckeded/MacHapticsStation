@@ -220,12 +220,18 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
         fullConfig = outgoing
     }
 
+    /// When the engine stores 0 (auto-sleep off), keep the last positive wait
+    /// so turning the master switch back on restores the user's timeout.
+    private func draftPreservingHold(from config: [String: Any]) -> XHapticsDraft {
+        XHapticsDraftMapping.draft(from: config, preservingHoldSec: draft.autoSleepHoldSec)
+    }
+
     private func applyLoadedConfig(_ config: [String: Any], revision: Int) {
         hydrating = true
         fullConfig = config
         savedConfig = config
         self.revision = revision
-        draft = XHapticsDraftMapping.draft(from: config)
+        draft = draftPreservingHold(from: config)
         loadedConfig = true
         hydrating = false
         ensureCurrentModesListed()
@@ -307,7 +313,7 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
             if let saved = snap["config"] as? [String: Any] {
                 hydrating = true
                 fullConfig = saved
-                draft = XHapticsDraftMapping.draft(from: saved)
+                draft = draftPreservingHold(from: saved)
                 hydrating = false
             } else {
                 fullConfig = config
@@ -320,7 +326,7 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
             if let saved = retry["config"] as? [String: Any] {
                 hydrating = true
                 fullConfig = saved
-                draft = XHapticsDraftMapping.draft(from: saved)
+                draft = draftPreservingHold(from: saved)
                 hydrating = false
             } else {
                 fullConfig = config

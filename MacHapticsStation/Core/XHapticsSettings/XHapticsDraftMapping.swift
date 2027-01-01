@@ -4,6 +4,10 @@ import Foundation
 /// Unknown keys in the engine config are preserved when applying a draft.
 enum XHapticsDraftMapping {
     static let defaultHoldSec = 900
+    /// FlydigiLoopback's stepper range for the same engine field.
+    static let minHoldSec = 30
+    static let maxHoldSec = 3600
+    static let holdSecStep = 30
     static let defaultGripMode = "grip_dsp/hpss-balanced"
     static let defaultTriggerMode = "trigger_dsp/hpss-punch"
     static let defaultGripGain = 0.3
@@ -57,11 +61,13 @@ enum XHapticsDraftMapping {
         ]
     }
 
-    static func draft(from config: [String: Any]) -> XHapticsDraft {
+    static func draft(from config: [String: Any], preservingHoldSec: Int? = nil) -> XHapticsDraft {
         let gripLane = lane(config, side: "grip", lane: "grip")
         let triggerLane = lane(config, side: "trigger", lane: "trigger")
         let gripMode = string(gripLane["profile"]) ?? defaultGripMode
         let triggerMode = string(triggerLane["profile"]) ?? defaultTriggerMode
+        let holdSec = int(value(config, ["runtime", "gripActiveHoldSec"]), defaultHoldSec)
+        let rememberedHold = clampHoldSec(preservingHoldSec ?? defaultHoldSec)
         return XHapticsDraft(
             enabled: bool(config["enabled"], true),
             gripMode: gripMode,
@@ -69,7 +75,8 @@ enum XHapticsDraftMapping {
             triggerMode: triggerMode,
             triggerGain: clampGain(double(triggerLane["gain"], defaultTriggerGain)),
             voiceSuppression: bool(value(config, ["voiceVad", "enabled"]), true),
-            autoSleep: int(value(config, ["runtime", "gripActiveHoldSec"]), defaultHoldSec) > 0
+            autoSleep: holdSec > 0,
+            autoSleepHoldSec: holdSec > 0 ? clampHoldSec(holdSec) : rememberedHold
         )
     }
 
@@ -81,14 +88,10 @@ enum XHapticsDraftMapping {
         next = setLane(next, side: "grip", lane: "grip", gain: clampGain(draft.gripGain), profile: nonempty(draft.gripMode))
         next = setLane(next, side: "trigger", lane: "trigger", gain: clampGain(draft.triggerGain), profile: nonempty(draft.triggerMode))
         next = write(next, ["voiceVad", "enabled"], draft.voiceSuppression)
-        let currentHold = int(value(next, ["runtime", "gripActiveHoldSec"]), defaultHoldSec)
-        if draft.autoSleep {
-            if currentHold <= 0 {
-                next = write(next, ["runtime", "gripActiveHoldSec"], defaultHoldSec)
-            }
-        } else {
-            next = write(next, ["runtime", "gripActiveHoldSec"], 0)
-        }
+        // The engine has no separate auto-sleep flag: 0 disables it, any positive
+        // gripActiveHoldSec enables idle fade-out after that many seconds.
+        let hold = draft.autoSleep ? clampHoldSec(draft.autoSleepHoldSec) : 0
+        next = write(next, ["runtime", "gripActiveHoldSec"], hold)
         return next
     }
 
@@ -101,13 +104,21 @@ enum XHapticsDraftMapping {
         var neutralizedNew = new
         neutralizedOld.gripGain = 0
         neutralizedOld.triggerGain = 0
+        neutralizedOld.autoSleepHoldSec = 0
         neutralizedNew.gripGain = 0
         neutralizedNew.triggerGain = 0
+        neutralizedNew.autoSleepHoldSec = 0
         return neutralizedOld == neutralizedNew && old != new
     }
 
     static func clampGain(_ value: Double) -> Double {
         min(1, max(0, value))
+    }
+
+    /// Keep a positive timeout inside the FlydigiLoopback range. 0 is reserved
+    /// for "auto-sleep off" and is applied separately.
+    static func clampHoldSec(_ value: Int) -> Int {
+        min(maxHoldSec, max(1, value))
     }
 
     // MARK: - JSON helpers

@@ -6,7 +6,7 @@ import Foundation
 // detail page (same slide-left transition language as the wizard).
 
 enum MainSection: String, CaseIterable, Identifiable {
-    case addController       // 左上：添加手柄
+    case addController       // 左上：选择手柄
     case flydigiSettings     // 右上：飞智震动引擎设置
     case enhancedSettings    // 左下：强化引擎设置
     case launchGame          // 右下：启动游戏
@@ -15,7 +15,7 @@ enum MainSection: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .addController: return "添加手柄"
+        case .addController: return "选择手柄"
         case .flydigiSettings: return "飞智震动引擎设置"
         case .enhancedSettings: return "强化引擎"
         case .launchGame: return "启动游戏"
@@ -52,12 +52,15 @@ struct XHapticsDraft: Codable, Equatable {
     var triggerGain: Double
     /// Duck background audio on strong haptics.
     var voiceSuppression: Bool
+    /// Master switch for controller-idle auto-sleep (`runtime.gripActiveHoldSec` > 0).
     var autoSleep: Bool
+    /// Idle wait before audio haptics fade out, in seconds. Default 900 matches the engine.
+    var autoSleepHoldSec: Int
 
     static let neutral = XHapticsDraft(
         enabled: true, gripMode: "", gripGain: 0.5,
         triggerMode: "", triggerGain: 0.5,
-        voiceSuppression: false, autoSleep: true
+        voiceSuppression: false, autoSleep: true, autoSleepHoldSec: 900
     )
 }
 

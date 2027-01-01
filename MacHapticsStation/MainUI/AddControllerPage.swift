@@ -21,7 +21,7 @@ struct AddControllerPage: View {
             Button {
                 state.isPickerPresented = true
             } label: {
-                Text("添加手柄")
+                Text("选择手柄")
                     .frame(width: 120)
             }
             .buttonStyle(.borderedProminent)
@@ -39,9 +39,9 @@ struct AddControllerPage: View {
                 .font(.system(size: 40))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text("还没有添加手柄")
+            Text("还没有选择手柄")
                 .font(.headline)
-            Text("请通过蓝牙或 USB 连接手柄，然后点击“添加手柄”")
+            Text("请通过蓝牙或 USB 连接手柄，然后点击“选择手柄”")
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

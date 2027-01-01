@@ -3,6 +3,7 @@ import SwiftUI
 private final class FlydigiPageState: ObservableObject {
     @Published var newPresetName = ""
     @Published var isConfirmingDelete = false
+    @Published var autoSleepDetailsExpanded = false
 }
 
 /// 飞智震动引擎设置: engine status, presets and the editable draft.
@@ -150,9 +151,49 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
             SwitchRow(title: "人声抑制", isOn: $model.draft.voiceSuppression)
                 .help("强震动时压低背景声音的影响")
             SwitchRow(title: "自动休眠", isOn: $model.draft.autoSleep)
-                .help("长时间没有声音时让引擎休眠")
+                .help("手柄无操作达到等待时间后，音频震动会淡出。关闭后把引擎等待时间设为 0 秒，即使手柄闲置也会继续震动。默认开启，等待 900 秒，与原先行为相同。")
+
+            DisclosureGroup(isExpanded: $state.autoSleepDetailsExpanded) {
+                autoSleepDetails
+            } label: {
+                Text("详细设置")
+            }
+            .help("调整自动休眠的等待时间。引擎只提供这一个可写参数。")
         }
         .disabled(model.busy)
+    }
+
+    private var autoSleepDetails: some View {
+        SettingRow(title: "休眠等待时间") {
+            Slider(
+                value: autoSleepHold,
+                in: Double(XHapticsDraftMapping.minHoldSec)...Double(XHapticsDraftMapping.maxHoldSec),
+                step: Double(XHapticsDraftMapping.holdSecStep)
+            ) { Text("休眠等待时间") }
+                .labelsHidden()
+                .frame(width: 220)
+            Text(holdLabel(model.draft.autoSleepHoldSec))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 88, alignment: .trailing)
+        }
+        .help("手柄无操作达到该时间后进入休眠。范围 30–3600 秒，默认 900 秒（15 分钟）。")
+        .disabled(!model.draft.autoSleep)
+        .padding(.top, 4)
+    }
+
+    private var autoSleepHold: Binding<Double> {
+        Binding(
+            get: { Double(model.draft.autoSleepHoldSec) },
+            set: { model.draft.autoSleepHoldSec = XHapticsDraftMapping.clampHoldSec(Int($0.rounded())) }
+        )
+    }
+
+    private func holdLabel(_ seconds: Int) -> String {
+        if seconds >= 60, seconds % 60 == 0 {
+            return "\(seconds / 60) 分钟"
+        }
+        return "\(seconds) 秒"
     }
 
     private func modeRow(_ title: String, selection: Binding<String>, options: [String]) -> some View {

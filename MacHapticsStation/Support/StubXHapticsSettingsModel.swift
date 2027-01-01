@@ -29,7 +29,7 @@ final class StubXHapticsSettingsModel: @preconcurrency XHapticsSettingsModel {
         let base = XHapticsDraft(
             enabled: true, gripMode: "均衡融合", gripGain: 0.6,
             triggerMode: "关闭", triggerGain: 0.5,
-            voiceSuppression: false, autoSleep: true
+            voiceSuppression: false, autoSleep: true, autoSleepHoldSec: 900
         )
         var shooter = base
         shooter.gripMode = "冲击优先"

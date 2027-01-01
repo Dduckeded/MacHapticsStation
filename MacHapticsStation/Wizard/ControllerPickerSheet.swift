@@ -17,7 +17,7 @@ struct ControllerPickerSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("添加手柄")
+            Text("选择手柄")
                 .font(.title2.bold())
                 .padding(.top, 16)
                 // The list's own inset makes up the rest of the 16pt gap below the title.
