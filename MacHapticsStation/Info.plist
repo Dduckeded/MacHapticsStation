@@ -28,6 +28,8 @@
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Mac Haptics Station 需要采集系统正在播放的声音，才能让手柄按游戏音频震动。</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Mac Haptics Station 需要使用蓝牙来列出、连接和断开已配对的手柄。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

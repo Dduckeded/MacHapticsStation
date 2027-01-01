@@ -11,6 +11,8 @@ struct MainWindowView<
 >: View {
     /// Saved and detected controllers (the model `ControllerPickerSheet` works with).
     let controllers: WizardModel
+    /// Paired Bluetooth devices on the 选择手柄 page, including wake reconnect.
+    let bluetooth: BluetoothPanelModel
     let xhaptics: XHaptics
     let enhanced: EnhancedSettingsModel
     let launcher: Launcher
@@ -37,6 +39,7 @@ struct MainWindowView<
         .frame(width: WizardView.size.width, height: WizardView.size.height)
         .background(Color(nsColor: .windowBackgroundColor))
         .clipped()
+        .onAppear { bluetooth.start() }
         .onDisappear { controllers.stopDetection() }
     }
 
@@ -67,7 +70,7 @@ struct MainWindowView<
     @ViewBuilder
     private func page(for section: MainSection) -> some View {
         switch section {
-        case .addController: AddControllerPage(model: controllers)
+        case .addController: AddControllerPage(model: controllers, bluetooth: bluetooth)
         case .flydigiSettings: FlydigiSettingsPage(model: xhaptics)
         case .enhancedSettings: EnhancedSettingsPage(model: enhanced, analyzer: analyzer)
         case .launchGame: LaunchGamePage(launcher: launcher)

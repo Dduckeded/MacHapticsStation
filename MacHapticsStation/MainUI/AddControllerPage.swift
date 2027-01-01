@@ -8,14 +8,23 @@ private final class AddControllerPageState: ObservableObject {
 /// Detection is started and stopped by `MainWindowView`.
 struct AddControllerPage: View {
     @ObservedObject var model: WizardModel
+    @ObservedObject var bluetooth: BluetoothPanelModel
     @StateObject private var state = AddControllerPageState()
 
     var body: some View {
         VStack(spacing: 12) {
-            if model.savedControllers.isEmpty {
-                empty
-            } else {
-                list
+            ScrollView {
+                VStack(spacing: 16) {
+                    if model.savedControllers.isEmpty {
+                        empty
+                    } else {
+                        savedList
+                    }
+
+                    BluetoothPanelSection(model: bluetooth)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, RowMetrics.listInset)
             }
 
             Button {
@@ -31,6 +40,7 @@ struct AddControllerPage: View {
         .sheet(isPresented: $state.isPickerPresented) {
             ControllerPickerSheet(model: model)
         }
+        .onAppear { bluetooth.refresh() }
     }
 
     private var empty: some View {
@@ -44,20 +54,18 @@ struct AddControllerPage: View {
             Text("请通过蓝牙或 USB 连接手柄，然后点击“添加手柄”")
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
     }
 
-    private var list: some View {
-        ScrollView {
-            LazyVStack(spacing: RowMetrics.spacing) {
-                ForEach(model.savedControllers) { controller in
-                    row(controller)
-                }
+    private var savedList: some View {
+        LazyVStack(spacing: RowMetrics.spacing) {
+            ForEach(model.savedControllers) { controller in
+                row(controller)
             }
-            .frame(width: RowMetrics.listWidth)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, RowMetrics.listInset)
         }
+        .frame(width: RowMetrics.listWidth)
+        .frame(maxWidth: .infinity)
     }
 
     private func row(_ controller: SavedController) -> some View {

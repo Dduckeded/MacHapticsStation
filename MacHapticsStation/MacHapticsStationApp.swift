@@ -56,6 +56,8 @@ struct MacHapticsStationApp: App {
         // BACKEND WIRING POINT — controllers: real implementations from Core/
         // (use `StubDetector()` to test the UI without hardware).
         let controllers = WizardModel(detector: ControllerDetector(), store: ControllerStore())
+        let bluetooth = BluetoothPanelModel()
+        bluetooth.start()
 
         // BACKEND WIRING POINT — 飞智 engine settings: real implementation
         // from Core/XHapticsSettings/.
@@ -77,6 +79,7 @@ struct MacHapticsStationApp: App {
 
         return AnyView(MainWindowView(
             controllers: controllers,
+            bluetooth: bluetooth,
             xhaptics: xhaptics,
             enhanced: enhanced,
             launcher: launcher,
