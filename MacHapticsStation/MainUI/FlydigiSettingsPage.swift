@@ -150,7 +150,7 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
             SwitchRow(title: "人声抑制", isOn: $model.draft.voiceSuppression)
                 .help("强震动时压低背景声音的影响")
             SwitchRow(title: "自动休眠", isOn: $model.draft.autoSleep)
-                .help("手柄无操作达到等待时间后，音频震动会淡出。关闭后把引擎等待时间设为 0 秒，即使手柄闲置也会继续震动。默认开启，等待 300 秒，与原先行为相同。")
+                .help("手柄无操作达到等待时间后，音频震动会淡出。关闭后即使手柄闲置也会继续震动（永不休眠）。默认开启，等待 300 秒，与原先行为相同。")
 
             autoSleepDetails
         }
@@ -161,17 +161,16 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
         SettingRow(title: "休眠等待时间") {
             Slider(
                 value: autoSleepHold,
-                in: Double(XHapticsDraftMapping.minHoldSec)...Double(XHapticsDraftMapping.maxHoldSec),
-                step: Double(XHapticsDraftMapping.holdSecStep)
+                in: Double(XHapticsDraftMapping.minHoldSec)...Double(XHapticsDraftMapping.maxHoldSec)
             ) { Text("休眠等待时间") }
                 .labelsHidden()
                 .frame(width: 220)
             Text(holdLabel(model.draft.autoSleepHoldSec))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .frame(width: 88, alignment: .trailing)
+                .frame(width: 108, alignment: .trailing)
         }
-        .help("手柄无操作达到该时间后进入休眠。最短 1 秒（约等于瞬间休眠），范围 1–300 秒，默认 300 秒（5 分钟）。0 由总开关的“关闭”使用（引擎把 0 视为关闭自动休眠）。")
+        .help("手柄无操作达到该时间后进入休眠。范围 0–300 秒，默认 300 秒（5 分钟）。0 = 松开按键后立即停止振动（由本站实时执行）。总开关关闭表示永不休眠。")
         .disabled(!model.draft.autoSleep)
         .padding(.leading, 20)
         .padding(.top, 4)
@@ -180,11 +179,18 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
     private var autoSleepHold: Binding<Double> {
         Binding(
             get: { Double(model.draft.autoSleepHoldSec) },
-            set: { model.draft.autoSleepHoldSec = XHapticsDraftMapping.clampHoldSec(Int($0.rounded())) }
+            set: { newValue in
+                // No Slider `step:` (that draws tick marks). Round to 1 s here
+                // so the draft, coalesced PUT, and instant 0 stay integral.
+                model.draft.autoSleepHoldSec = XHapticsDraftMapping.clampHoldSec(Int(newValue.rounded()))
+            }
         )
     }
 
     private func holdLabel(_ seconds: Int) -> String {
+        if seconds == 0 {
+            return "0 秒（立即）"
+        }
         if seconds >= 60, seconds % 60 == 0 {
             return "\(seconds / 60) 分钟"
         }

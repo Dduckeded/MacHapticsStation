@@ -4,6 +4,10 @@ import Foundation
 /// through the settings PUT; this watcher covers the live session when that
 /// timeout is missing, stale, or not applied until the next engine restart.
 ///
+/// The engine treats `gripActiveHoldSec` 0 as auto-sleep disabled, so toggle
+/// ON + wait 0 (instant sleep) is enforced here: poll the bridge quickly and
+/// pause as soon as a sample is idle. Toggle OFF leaves the watcher idle.
+///
 /// Polls the xinput-bridge state file off the main actor. When the pad stays
 /// idle for the configured wait, it pauses the realtime-audio lane through the
 /// same global configuration API the settings page uses, then restores the
@@ -30,8 +34,17 @@ final class XHapticsIdleSleepWatcher: @unchecked Sendable {
     private var lastRY: Int16 = 0
     private var haveSample = false
     private var busy = false
+    private var scheduledPollInterval: TimeInterval = 0.75
 
-    private let pollInterval: TimeInterval = 0.75
+    /// Cheap cadence while auto-sleep is off or waiting 1–300 s.
+    private let normalPollInterval: TimeInterval = 0.75
+    /// Instant mode (toggle ON + wait 0) needs a short poll so release → pause
+    /// feels immediate. 125 ms sits in the requested 100–150 ms band.
+    private let instantPollInterval: TimeInterval = 0.125
+    /// Instant mode pauses on the first idle poll. No extra grace: the poll
+    /// interval already ignores tap gaps shorter than ~125 ms, and a 100–200 ms
+    /// hold-off would delay the release-to-stop the user asked for.
+    private let instantIdleWait: TimeInterval = 0
     private let stickDeadzone: Int16 = 4000
     private let triggerDeadzone: UInt8 = 8
     private let staleMs: UInt64 = 2000
@@ -51,23 +64,45 @@ final class XHapticsIdleSleepWatcher: @unchecked Sendable {
     }
 
     /// Settings just pushed the user's draft, which restores `enabled`. If the
-    /// pad is still idle the next tick will pause again.
+    /// pad is still idle the next tick will pause again. Also pick up a wait
+    /// change so instant mode can switch to the fast poll without waiting out
+    /// a leftover 0.75 s timer.
     func noteConfigPushed() {
         queue.async { [weak self] in
-            self?.pausedByWatcher = false
+            guard let self else { return }
+            self.pausedByWatcher = false
+            self.reschedulePollIfNeededLocked()
         }
     }
 
     private func startLocked() {
         guard timer == nil else { return }
         running = true
+        let interval = desiredPollInterval()
+        scheduledPollInterval = interval
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval)
+        timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self] in
             self?.tick()
         }
         self.timer = timer
         timer.resume()
+    }
+
+    /// Instant sleep needs the fast poll; every other intent stays on 0.75 s.
+    private func desiredPollInterval() -> TimeInterval {
+        let intent = XHapticsAutoSleepIntent.current()
+        if intent.autoSleep, intent.holdSec == 0 {
+            return instantPollInterval
+        }
+        return normalPollInterval
+    }
+
+    private func reschedulePollIfNeededLocked() {
+        let desired = desiredPollInterval()
+        guard desired != scheduledPollInterval, let timer else { return }
+        scheduledPollInterval = desired
+        timer.schedule(deadline: .now() + desired, repeating: desired)
     }
 
     private func stopLocked(resumeIfPaused: Bool) {
@@ -89,7 +124,9 @@ final class XHapticsIdleSleepWatcher: @unchecked Sendable {
     }
 
     private func tick() {
-        guard running, !busy else { return }
+        guard running else { return }
+        reschedulePollIfNeededLocked()
+        guard !busy else { return }
         guard XHapticsLauncher.engineRunning() else {
             idleSince = nil
             haveSample = false
@@ -98,7 +135,9 @@ final class XHapticsIdleSleepWatcher: @unchecked Sendable {
         }
 
         let intent = XHapticsAutoSleepIntent.current()
-        guard intent.autoSleep, intent.holdSec > 0 else {
+        // Toggle OFF: never sleep. Toggle ON + wait 0 stays enabled here so
+        // instant mode can pause; the engine field is 0 in both of those cases.
+        guard intent.autoSleep else {
             idleSince = nil
             if pausedByWatcher {
                 busy = true
@@ -139,7 +178,8 @@ final class XHapticsIdleSleepWatcher: @unchecked Sendable {
 
         if idleSince == nil { idleSince = Date() }
         let idleFor = Date().timeIntervalSince(idleSince ?? Date())
-        if !pausedByWatcher, idleFor >= Double(intent.holdSec) {
+        let wait = intent.holdSec <= 0 ? instantIdleWait : Double(intent.holdSec)
+        if !pausedByWatcher, idleFor >= wait {
             busy = true
             Task {
                 let paused = await self.pauseEngine()
@@ -294,7 +334,8 @@ final class XHapticsIdleSleepWatcher: @unchecked Sendable {
 }
 
 /// Last auto-sleep choice from the settings page. Survives engine config
-/// reloads that still report `gripActiveHoldSec` = 0.
+/// reloads that still report `gripActiveHoldSec` = 0, including toggle ON +
+/// wait 0 (instant sleep), which the engine cannot distinguish from OFF.
 enum XHapticsAutoSleepIntent {
     struct Snapshot: Equatable {
         var autoSleep: Bool

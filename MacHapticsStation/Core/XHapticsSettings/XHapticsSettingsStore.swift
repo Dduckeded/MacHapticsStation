@@ -230,8 +230,9 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
         fullConfig = outgoing
     }
 
-    /// When the engine stores 0 (auto-sleep off), keep the last positive wait
-    /// so turning the master switch back on restores the user's timeout.
+    /// When the engine stores 0 (toggle OFF, or toggle ON + instant wait 0),
+    /// keep the last slider wait so turning the master switch back on restores
+    /// the user's timeout, including 0.
     private func draftPreservingHold(from config: [String: Any]) -> XHapticsDraft {
         XHapticsDraftMapping.draft(from: config, preservingHoldSec: draft.autoSleepHoldSec)
     }

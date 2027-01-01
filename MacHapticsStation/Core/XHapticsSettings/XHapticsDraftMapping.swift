@@ -4,9 +4,10 @@ import Foundation
 /// Unknown keys in the engine config are preserved when applying a draft.
 enum XHapticsDraftMapping {
     static let defaultHoldSec = 300
-    /// Positive wait range for the same engine field. 1 second is the shortest
-    /// enabled timeout; 0 is reserved for auto-sleep off.
-    static let minHoldSec = 1
+    /// Wait range for the settings slider. 0 with the toggle ON means instant
+    /// sleep (watcher-enforced); the engine field still treats 0 as self-sleep
+    /// disabled. Toggle OFF also writes engine 0 and never sleeps.
+    static let minHoldSec = 0
     static let maxHoldSec = 300
     static let holdSecStep = 1
     static let defaultGripMode = "grip_dsp/hpss-balanced"
@@ -68,6 +69,8 @@ enum XHapticsDraftMapping {
         let gripMode = string(gripLane["profile"]) ?? defaultGripMode
         let triggerMode = string(triggerLane["profile"]) ?? defaultTriggerMode
         let holdSec = int(value(config, ["runtime", "gripActiveHoldSec"]), defaultHoldSec)
+        // Engine 0 is ambiguous (toggle OFF or instant wait 0). Callers that
+        // have a saved intent overlay autoSleep / autoSleepHoldSec afterwards.
         let rememberedHold = clampHoldSec(preservingHoldSec ?? defaultHoldSec)
         return XHapticsDraft(
             enabled: bool(config["enabled"], true),
@@ -89,8 +92,10 @@ enum XHapticsDraftMapping {
         next = setLane(next, side: "grip", lane: "grip", gain: clampGain(draft.gripGain), profile: nonempty(draft.gripMode))
         next = setLane(next, side: "trigger", lane: "trigger", gain: clampGain(draft.triggerGain), profile: nonempty(draft.triggerMode))
         next = write(next, ["voiceVad", "enabled"], draft.voiceSuppression)
-        // The engine has no separate auto-sleep flag: 0 disables it, any positive
-        // gripActiveHoldSec enables idle fade-out after that many seconds.
+        // The engine has no separate auto-sleep flag: 0 disables engine
+        // self-sleep. Toggle OFF writes 0. Toggle ON + wait 0 also writes 0
+        // because the engine cannot express instant; the app watcher pauses
+        // on release. Toggle ON + wait 1–300 writes that many seconds.
         let hold = draft.autoSleep ? clampHoldSec(draft.autoSleepHoldSec) : 0
         next = write(next, ["runtime", "gripActiveHoldSec"], hold)
         return next
@@ -131,10 +136,10 @@ enum XHapticsDraftMapping {
         min(1, max(0, value))
     }
 
-    /// Keep a positive timeout inside the FlydigiLoopback range. 0 is reserved
-    /// for "auto-sleep off" and is applied separately.
+    /// Keep a wait inside the slider range, including 0 for instant sleep.
+    /// Toggle OFF still writes engine 0 separately in `apply`.
     static func clampHoldSec(_ value: Int) -> Int {
-        min(maxHoldSec, max(1, value))
+        min(maxHoldSec, max(minHoldSec, value))
     }
 
     // MARK: - JSON helpers
