@@ -157,6 +157,8 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
                 autoSleepDetails
             } label: {
                 Text("详细设置")
+                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .help("调整自动休眠的等待时间。引擎只提供这一个可写参数。")
         }
@@ -177,7 +179,7 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 88, alignment: .trailing)
         }
-        .help("手柄无操作达到该时间后进入休眠。范围 30–3600 秒，默认 900 秒（15 分钟）。")
+        .help("手柄无操作达到该时间后进入休眠。最短 1 秒（约等于瞬间休眠），范围 1–3600 秒，默认 900 秒（15 分钟）。0 由总开关的“关闭”使用（引擎把 0 视为关闭自动休眠）。")
         .disabled(!model.draft.autoSleep)
         .padding(.top, 4)
     }

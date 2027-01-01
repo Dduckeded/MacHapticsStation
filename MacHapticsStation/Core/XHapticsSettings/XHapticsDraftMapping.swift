@@ -4,10 +4,11 @@ import Foundation
 /// Unknown keys in the engine config are preserved when applying a draft.
 enum XHapticsDraftMapping {
     static let defaultHoldSec = 900
-    /// FlydigiLoopback's stepper range for the same engine field.
-    static let minHoldSec = 30
+    /// Positive wait range for the same engine field. 1 second is the shortest
+    /// enabled timeout; 0 is reserved for auto-sleep off.
+    static let minHoldSec = 1
     static let maxHoldSec = 3600
-    static let holdSecStep = 30
+    static let holdSecStep = 1
     static let defaultGripMode = "grip_dsp/hpss-balanced"
     static let defaultTriggerMode = "trigger_dsp/hpss-punch"
     static let defaultGripGain = 0.3
