@@ -20,8 +20,6 @@ struct AddControllerPage: View {
                     } else {
                         savedList
                     }
-
-                    BluetoothPanelSection(model: bluetooth)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, RowMetrics.listInset)
@@ -38,9 +36,8 @@ struct AddControllerPage: View {
             .padding(.bottom, 24)
         }
         .sheet(isPresented: $state.isPickerPresented) {
-            ControllerPickerSheet(model: model)
+            ControllerPickerSheet(model: model, bluetooth: bluetooth)
         }
-        .onAppear { bluetooth.refresh() }
     }
 
     private var empty: some View {

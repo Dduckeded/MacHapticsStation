@@ -3,7 +3,7 @@ import Foundation
 import IOBluetooth
 import IOKit
 
-/// One paired Bluetooth device shown on the 选择手柄 page.
+/// One paired Bluetooth device shown in the 添加手柄 sheet.
 struct BluetoothPairedDevice: Identifiable, Equatable {
     var id: String { address }
     let address: String
@@ -30,8 +30,9 @@ final class BluetoothPanelModel: ObservableObject {
     @Published private(set) var bluetoothPoweredOn = true
     @Published private(set) var activity: [String: BluetoothRowActivity] = [:]
     @Published private(set) var errors: [String: String] = [:]
-    /// When true, hide headsets, keyboards, mice, and other clearly-irrelevant rows.
-    @Published var hideIrrelevantDevices = false
+    /// When true, hide headsets, keyboards, and other clearly-irrelevant rows.
+    /// The compact 添加手柄 sheet starts with this on so pads stay in view.
+    @Published var hideIrrelevantDevices = true
 
     var visibleDevices: [BluetoothPairedDevice] {
         if hideIrrelevantDevices {
