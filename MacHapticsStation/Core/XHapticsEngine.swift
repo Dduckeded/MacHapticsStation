@@ -156,6 +156,9 @@ struct XHapticsInstallConfig {
         env["DYLD_FALLBACK_LIBRARY_PATH"] = wineRoot.appending(path: "lib").path
         env["WINEMSYNC"] = "1"
         env["WINEDEBUG"] = "-all"
+        // Explicit tap-target state path for winecoreaudio.so (its default
+        // resolves to the same file via HOME; see NativeBridge/TapScope.m).
+        env["FD_TAP_STATE"] = support.appending(path: "tap-process.json").path
         return env
     }
 }

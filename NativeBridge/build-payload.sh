@@ -17,7 +17,7 @@ xcrun clang -arch arm64 -mmacosx-version-min=14.2 -fobjc-arc -O2 -Wall \
   "$src/xinput-bridge.m" -o "$payload/xinput-bridge"
 xcrun clang -arch x86_64 -mmacosx-version-min=14.2 -dynamiclib -fobjc-arc -O2 -Wall \
   -framework Foundation -framework CoreAudio -install_name @rpath/fd-loopback.so \
-  -Wl,-rpath,@loader_path "$src/bridge.m" -o "$payload/winecoreaudio.so"
+  -Wl,-rpath,@loader_path "$src/bridge.m" "$src/TapScope.m" -o "$payload/winecoreaudio.so"
 # No Windows SDK or C runtime is needed: the DLL imports only these Win32 APIs.
 xcrun clang -target x86_64-pc-windows-msvc -O2 -Wall -ffreestanding -fno-stack-protector \
   -c "$src/xinput1_4.c" -o "$stage/xinput1_4.obj"

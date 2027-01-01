@@ -19,6 +19,9 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
 
     init(store: LauncherSettingsStore = LauncherSettingsStore()) {
         self.store = store
+        // Game-audio scoping: clear the engine's tap target when the tracked
+        // game exits (see GameAudioTapTarget).
+        GameAudioTapTarget.startWatching()
     }
 
     var optionGroups: [LauncherOptionGroup] {
@@ -120,6 +123,11 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         }
         do {
             let running = try await NSWorkspace.shared.openApplication(at: context.url, configuration: configuration)
+            // The game is Station-launched: scope the engine's audio tap to
+            // this process so only the game drives the controller. Applies
+            // to every backend, including `.off` and already-running games.
+            GameAudioTapTarget.activate(pid: running.processIdentifier,
+                                        bundleID: running.bundleIdentifier ?? context.appID)
             // `.off` skips every injection step: no virtual mapping environment, no OJD profile
             // lookup — the app is simply opened plainly.
             guard let preparation = context.preparation else {

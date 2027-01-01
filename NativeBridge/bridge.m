@@ -2,11 +2,13 @@
 #import <CoreAudio/CoreAudio.h>
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
+#import "TapScope.h"
 #include <dlfcn.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <time.h>
 
 // Wine 11.19 mmdevapi/unixlib.h, x86_64 Unix ABI. Keep all other calls native.
 typedef int32_t (*Entry)(void *);
@@ -30,6 +32,12 @@ typedef struct {
 } Packet;
 _Static_assert(offsetof(CreateArgs,result)==56, "Wine ABI");
 static AudioObjectID tap, device;
+// Process object the live tap is scoped to (kAudioObjectUnknown = global mix).
+// Only mutated under `lock`; the watcher's unlocked reads may be one poll
+// stale, which at worst costs a redundant re-check under the lock.
+static AudioObjectID scopedProcess = kAudioObjectUnknown;
+static NSString *tapStatePath;
+static uint64_t scopeFailUntilMs;
 static char uid[96];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t active;
@@ -40,16 +48,38 @@ static void cleanup(void) {
     if (device) AudioHardwareDestroyAggregateDevice(device);
     if (tap) AudioHardwareDestroyProcessTap(tap);
     tap=device=0;
+    scopedProcess=kAudioObjectUnknown;
+}
+
+static uint64_t nowMs(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME,&ts);
+    return (uint64_t)ts.tv_sec*1000ull+(uint64_t)ts.tv_nsec/1000000ull;
+}
+
+// Scope the tap should have right now: the game's process object when
+// Station's tap-process.json names a live, identity-checked game, else the
+// global mix. A game that is alive but not yet a HAL client (its audio opens
+// after launch) keeps the current scope so the tap does not thrash; a dead
+// or recycled PID falls back to global.
+static AudioObjectID desiredScope(void) {
+    FDTapTarget target;
+    if (!FDLoadTapTarget(tapStatePath,&target)) return kAudioObjectUnknown;
+    if (!FDTargetProcessAlive(target.pid)) return kAudioObjectUnknown;
+    AudioObjectID process=kAudioObjectUnknown;
+    switch (FDResolveTarget(&target,&process)) {
+        case FDTapResolveResolved: return process;
+        case FDTapResolveIdentityMismatch: return kAudioObjectUnknown;
+        case FDTapResolveNotAClient: return scopedProcess;
+    }
+    return kAudioObjectUnknown;
 }
 
 static bool prepare(void) {
     if (device) return true;
     @autoreleasepool {
-        CATapDescription *desc = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
-        desc.name=@"Flydigi Loopback";
-        desc.UUID=[NSUUID UUID];
-        desc.privateTap=YES;
-        desc.muteBehavior=CATapUnmuted;
+        scopedProcess=desiredScope();
+        CATapDescription *desc=FDMakeTapDescription(scopedProcess);
         OSStatus err=AudioHardwareCreateProcessTap(desc,&tap);
         if (!err) {
             NSString *key=[@"local.flydigi.tap." stringByAppendingString:desc.UUID.UUIDString];
@@ -154,6 +184,45 @@ static int32_t releaseStream(void *ptr) {
     return rc;
 }
 
+// Watches Station's tap-target state file and hot-swaps the aggregate's tap
+// between global and game scope. Runs on its own thread, never on the audio
+// render path: the WASAPI capture calls above never take `lock`, and this
+// thread only shares `lock` with the one-shot open/close calls. The
+// aggregate device (and the UID the engine opened its stream on) survives a
+// swap, so a running capture keeps flowing — a brief gap at worst.
+static void *watchTapState(void *unused) {
+    (void)unused;
+    struct timespec ts={.tv_sec=1};
+    for (;;) {
+        nanosleep(&ts,NULL);
+        @autoreleasepool {
+            AudioObjectID want=desiredScope();
+            if (want==scopedProcess) continue;
+            if (scopeFailUntilMs && nowMs()<scopeFailUntilMs) continue;
+            pthread_mutex_lock(&lock);
+            want=desiredScope(); // re-evaluate: prepare()/cleanup() may have raced
+            if (device && want!=scopedProcess) {
+                if (FDSwapAggregateTap(device,&tap,FDMakeTapDescription(want))) {
+                    scopedProcess=want;
+                    scopeFailUntilMs=0;
+                    fprintf(stderr,"[FD] tap scope -> %s\n",
+                            want==kAudioObjectUnknown?"global":"game process");
+                } else if (!active) {
+                    // No stream open: rebuild cleanly so the next query picks
+                    // the new scope up. With a stream open the old tap keeps
+                    // running; retry after the cooldown instead of hammering.
+                    cleanup();
+                    scopeFailUntilMs=nowMs()+10000;
+                } else {
+                    scopeFailUntilMs=nowMs()+10000;
+                }
+            }
+            pthread_mutex_unlock(&lock);
+        }
+    }
+    return NULL;
+}
+
 static NSInteger (*origAuthStatus)(id, SEL, NSString *);
 static NSInteger patchedAuthStatus(id self, SEL _cmd, NSString *mediaType) {
     // Capture only opens our CoreAudio Process Tap (never the microphone).
@@ -185,5 +254,11 @@ __attribute__((constructor)) static void loadBackend(void) {
     __wine_unix_call_funcs[Start]=start;
     __wine_unix_call_funcs[Capture]=capture;
     __wine_unix_call_funcs[Release]=releaseStream;
-    fprintf(stderr,"[FD] loopback backend ready\n");
+    // Game-audio scoping: poll Station's tap-process.json and re-scope the
+    // loopback tap (see TapScope.h). In Wine processes that never open audio
+    // the watcher just polls the file and touches nothing.
+    tapStatePath=FDTapStatePath();
+    pthread_t watcher;
+    if (pthread_create(&watcher,NULL,watchTapState,NULL)==0) pthread_detach(watcher);
+    fprintf(stderr,"[FD] loopback backend ready (tap state: %s)\n",tapStatePath.UTF8String);
 }
