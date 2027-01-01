@@ -57,6 +57,12 @@ struct MacHapticsStationApp: App {
         // (use `StubDetector()` to test the UI without hardware).
         let controllers = WizardModel(detector: ControllerDetector(), store: ControllerStore())
         let bluetooth = BluetoothPanelModel()
+        bluetooth.bindSavedAddresses {
+            controllers.savedControllers.compactMap(\.resolvedBluetoothAddress)
+        }
+        bluetooth.onDevicesChanged = {
+            controllers.attachBluetoothAddresses(from: bluetooth.controllerLikeDevices)
+        }
         bluetooth.start()
 
         // BACKEND WIRING POINT — 飞智 engine settings: real implementation

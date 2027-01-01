@@ -1,7 +1,9 @@
 import Foundation
 
-/// Persists Bluetooth addresses that Station connected through the 选择手柄 panel,
-/// so they can be reopened after the Mac wakes from sleep.
+/// Normalizes Bluetooth MAC addresses and still reads the legacy
+/// `bluetooth-reconnect.json` file written when the 选择手柄 sheet connected
+/// devices from a separate Bluetooth list. Auto-connect now keys off saved
+/// controllers; leftover addresses are only used as a migration fallback.
 final class BluetoothReconnectStore {
     private let fileURL: URL
     private let fileManager: FileManager
@@ -82,5 +84,21 @@ final class BluetoothReconnectStore {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "-", with: ":")
             .uppercased()
+    }
+
+    /// HID serials for Bluetooth pads are often the MAC, with `:`, `-`, or no separators.
+    static func address(fromSerial serial: String?) -> String? {
+        guard let serial else { return nil }
+        let normalized = normalize(serial)
+        let parts = normalized.split(separator: ":")
+        if parts.count == 6, parts.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isHexDigit) }) {
+            return normalized
+        }
+        let hex = normalized.replacingOccurrences(of: ":", with: "")
+        guard hex.count == 12, hex.allSatisfy(\.isHexDigit) else { return nil }
+        let chars = Array(hex)
+        return stride(from: 0, to: 12, by: 2)
+            .map { String(chars[$0..<$0 + 2]) }
+            .joined(separator: ":")
     }
 }

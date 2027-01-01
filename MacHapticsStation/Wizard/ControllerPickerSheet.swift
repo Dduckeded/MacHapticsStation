@@ -4,17 +4,35 @@ private final class PickerSelection: ObservableObject {
     @Published var ids: Set<String> = []
 }
 
-/// Modal multi-select list of detected controllers, plus paired Bluetooth
-/// devices the user can connect so they enumerate into the detected list.
+/// Modal multi-select list of controllers. Live HID/GameController detections
+/// and paired Bluetooth pads that are not yet enumerated share one checkbox list.
 struct ControllerPickerSheet: View {
     @ObservedObject var model: WizardModel
     @ObservedObject var bluetooth: BluetoothPanelModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var selection = PickerSelection()
 
-    /// Selected controllers that are still connected, in detection order.
-    private var chosen: [DetectedController] {
-        model.detectedControllers.filter { selection.ids.contains($0.id) && !model.isAdded($0) }
+    /// Selected live detections that are not already saved, in detection order.
+    private var chosenDetected: [DetectedController] {
+        model.detectedControllers.filter {
+            selection.ids.contains($0.id)
+                && !model.isAdded($0, bluetoothAddress: bluetooth.addressMatching($0))
+        }
+    }
+
+    /// Selected Bluetooth-only rows (not yet represented by a live detection).
+    private var chosenBluetooth: [BluetoothPairedDevice] {
+        unpairedBluetoothControllers.filter {
+            selection.ids.contains(bluetoothRowID($0)) && !model.isAdded(bluetoothAddress: $0.address)
+        }
+    }
+
+    private var unpairedBluetoothControllers: [BluetoothPairedDevice] {
+        bluetooth.controllerLikeDevices.filter { !bluetooth.isRepresented($0, by: model.detectedControllers) }
+    }
+
+    private var canSave: Bool {
+        !chosenDetected.isEmpty || !chosenBluetooth.isEmpty
     }
 
     var body: some View {
@@ -26,9 +44,26 @@ struct ControllerPickerSheet: View {
                 .padding(.bottom, 16 - RowMetrics.listInset)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    detectedGroup
-                    bluetoothGroup
+                VStack(alignment: .leading, spacing: 8) {
+                    if model.detectedControllers.isEmpty && unpairedBluetoothControllers.isEmpty {
+                        searching
+                    } else {
+                        LazyVStack(spacing: 6) {
+                            ForEach(model.detectedControllers) { controller in
+                                detectedRow(controller)
+                            }
+                            ForEach(unpairedBluetoothControllers) { device in
+                                bluetoothRow(device)
+                            }
+                        }
+                    }
+                    if !bluetooth.bluetoothPoweredOn {
+                        Text("蓝牙未开启")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 4)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, RowMetrics.listInset)
@@ -41,35 +76,27 @@ struct ControllerPickerSheet: View {
                 Button("取消", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("确定") {
-                    model.addControllers(chosen)
+                    saveSelection()
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(chosen.isEmpty)
+                .disabled(!canSave)
             }
             .controlSize(.large)
             .padding(16)
         }
         .frame(width: 480, height: 520)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear { bluetooth.refresh() }
-    }
-
-    private var detectedGroup: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("已检测到的手柄")
-                .font(.headline)
-                .padding(.horizontal, 4)
-
-            if model.detectedControllers.isEmpty {
-                searching
-            } else {
-                LazyVStack(spacing: 6) {
-                    ForEach(model.detectedControllers) { controller in
-                        row(controller)
-                    }
-                }
-            }
+        .onAppear {
+            bluetooth.refresh()
+            model.attachBluetoothAddresses(from: bluetooth.controllerLikeDevices)
+        }
+        .onChange(of: model.detectedControllers) { _, _ in
+            promoteBluetoothSelections()
+        }
+        .onChange(of: bluetooth.devices) { _, _ in
+            promoteBluetoothSelections()
+            model.attachBluetoothAddresses(from: bluetooth.controllerLikeDevices)
         }
     }
 
@@ -87,16 +114,12 @@ struct ControllerPickerSheet: View {
         .padding(.vertical, 10)
     }
 
-    private func row(_ controller: DetectedController) -> some View {
-        let added = model.isAdded(controller)
+    private func detectedRow(_ controller: DetectedController) -> some View {
+        let added = model.isAdded(controller, bluetoothAddress: bluetooth.addressMatching(controller))
         let selected = !added && selection.ids.contains(controller.id)
 
         return Button {
-            if selected {
-                selection.ids.remove(controller.id)
-            } else {
-                selection.ids.insert(controller.id)
-            }
+            toggle(controller.id)
         } label: {
             StationRow(leading: .symbol(controller.iconSystemName, highlighted: selected), title: controller.name) {
                 if added {
@@ -104,10 +127,7 @@ struct ControllerPickerSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 18))
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                        .accessibilityHidden(true)
+                    checkbox(selected)
                 }
             }
         }
@@ -116,82 +136,102 @@ struct ControllerPickerSheet: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var bluetoothGroup: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("蓝牙设备")
-                    .font(.headline)
-                Spacer(minLength: 8)
-                Toggle("隐藏耳机和键盘", isOn: $bluetooth.hideIrrelevantDevices)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                    .help("仍会列出被系统标成触控板或鼠标的设备，以免漏掉被认错的手柄")
-            }
-            .padding(.horizontal, 4)
-
-            if !bluetooth.bluetoothPoweredOn {
-                bluetoothEmpty("蓝牙未开启")
-            } else if bluetooth.devices.isEmpty {
-                bluetoothEmpty("没有已配对的蓝牙设备")
-            } else if bluetooth.visibleDevices.isEmpty {
-                bluetoothEmpty("没有手柄相关的已配对设备")
-            } else {
-                LazyVStack(spacing: 6) {
-                    ForEach(bluetooth.visibleDevices) { device in
-                        bluetoothRow(device)
-                    }
-                }
-            }
-        }
-    }
-
-    private func bluetoothEmpty(_ text: String) -> some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-    }
-
+    /// Checking a disconnected pad starts a background connect. The existing
+    /// tap-to-toggle checkbox stays the only gesture; 确定 still saves.
     private func bluetoothRow(_ device: BluetoothPairedDevice) -> some View {
+        let added = model.isAdded(bluetoothAddress: device.address)
+        let rowID = bluetoothRowID(device)
+        let selected = !added && selection.ids.contains(rowID)
         let activity = bluetooth.activity(for: device.address)
         let error = bluetooth.error(for: device.address)
-        let busy = activity != .idle
+        let connecting = activity == .connecting
         let subtitle: String? = {
             if let error { return error }
-            if activity == .connecting { return "正在连接…" }
-            if activity == .disconnecting { return "正在断开…" }
-            return nil
+            if connecting { return "正在连接…" }
+            if device.isConnected { return "已连接" }
+            return "未连接"
         }()
 
-        return StationRow(
-            leading: .symbol(device.classInfo.iconSystemName, highlighted: device.isConnected),
-            title: device.name,
-            subtitle: subtitle
-        ) {
-            Badge(
-                text: device.isConnected ? "已连接" : "未连接",
-                color: device.isConnected ? .green : .secondary
-            )
-            Badge(text: device.classInfo.label)
-            if busy {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 52)
-            } else if device.isConnected {
-                Button("断开") {
-                    bluetooth.disconnect(address: device.address)
+        return Button {
+            let willSelect = !selected
+            toggle(rowID)
+            if willSelect && !device.isConnected {
+                bluetooth.connect(address: device.address)
+            }
+        } label: {
+            StationRow(
+                leading: .symbol(iconName(for: device), highlighted: selected),
+                title: device.name,
+                subtitle: subtitle
+            ) {
+                if added {
+                    Text("已添加")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    if connecting {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    checkbox(selected)
                 }
-                .controlSize(.small)
-            } else {
-                Button("连接") {
-                    bluetooth.connect(address: device.address)
-                }
-                .controlSize(.small)
-                .buttonStyle(.borderedProminent)
             }
         }
-        .opacity(device.isClearlyIrrelevant ? 0.55 : 1)
-        .disabled(busy)
+        .buttonStyle(.plain)
+        .disabled(added)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func checkbox(_ selected: Bool) -> some View {
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 18))
+            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .accessibilityHidden(true)
+    }
+
+    private func toggle(_ id: String) {
+        if selection.ids.contains(id) {
+            selection.ids.remove(id)
+        } else {
+            selection.ids.insert(id)
+        }
+    }
+
+    private func bluetoothRowID(_ device: BluetoothPairedDevice) -> String {
+        "bt:\(device.address)"
+    }
+
+    private func iconName(for device: BluetoothPairedDevice) -> String {
+        device.name.lowercased().contains("flydigi") ? "gamecontroller.fill" : "gamecontroller"
+    }
+
+    /// When a checked Bluetooth pad enumerates as HID, keep it selected under
+    /// the live-detected id so 确定 still saves it.
+    private func promoteBluetoothSelections() {
+        for device in bluetooth.controllerLikeDevices {
+            let rowID = bluetoothRowID(device)
+            guard selection.ids.contains(rowID) else { continue }
+            guard let detected = model.detectedControllers.first(where: {
+                bluetooth.addressMatching($0) == device.address
+            }) else { continue }
+            selection.ids.remove(rowID)
+            if !model.isAdded(detected) {
+                selection.ids.insert(detected.id)
+            }
+        }
+    }
+
+    private func saveSelection() {
+        var addresses: [String: String] = [:]
+        for controller in chosenDetected {
+            if let address = bluetooth.addressMatching(controller) {
+                addresses[controller.id] = address
+            } else if controller.transport == .bluetooth,
+                      let serialAddress = BluetoothReconnectStore.address(fromSerial: controller.serialNumber) {
+                addresses[controller.id] = serialAddress
+            }
+        }
+        model.addControllers(chosenDetected, bluetoothAddresses: addresses)
+        model.addBluetoothControllers(chosenBluetooth)
     }
 }

@@ -53,6 +53,60 @@ struct SavedController: Identifiable, Codable, Hashable {
     var serialNumber: String?
     /// Preferred engine for this controller (nil until the engine page).
     var engineChoice: EngineChoice?
+    /// Bluetooth MAC when this pad was saved from a paired BT row, or later
+    /// matched to one. Nil for USB-only saves and for files written before
+    /// this field existed.
+    var bluetoothAddress: String?
+
+    init(
+        id: String,
+        name: String,
+        vendorID: Int? = nil,
+        productID: Int? = nil,
+        serialNumber: String? = nil,
+        engineChoice: EngineChoice? = nil,
+        bluetoothAddress: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.vendorID = vendorID
+        self.productID = productID
+        self.serialNumber = serialNumber
+        self.engineChoice = engineChoice
+        self.bluetoothAddress = bluetoothAddress
+    }
+
+    /// Stable id for a pad saved from a Bluetooth row that never enumerated as HID.
+    static func bluetoothOnlyID(address: String) -> String {
+        "BT:\(BluetoothReconnectStore.normalize(address))"
+    }
+
+    var isBluetoothOnly: Bool { id.hasPrefix("BT:") }
+
+    /// True when this save refers to the live-detected controller.
+    func matches(_ detected: DetectedController) -> Bool {
+        if id == detected.id { return true }
+        if let savedAddress = resolvedBluetoothAddress,
+           let detectedAddress = BluetoothReconnectStore.address(fromSerial: detected.serialNumber),
+           savedAddress == detectedAddress {
+            return true
+        }
+        if let savedSerial = serialNumber?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           let detectedSerial = detected.serialNumber?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !savedSerial.isEmpty, savedSerial == detectedSerial {
+            return true
+        }
+        return false
+    }
+
+    /// Address stored on the save, or a MAC recovered from the HID serial.
+    var resolvedBluetoothAddress: String? {
+        if let bluetoothAddress {
+            let normalized = BluetoothReconnectStore.normalize(bluetoothAddress)
+            if !normalized.isEmpty { return normalized }
+        }
+        return BluetoothReconnectStore.address(fromSerial: serialNumber)
+    }
 }
 
 // MARK: - Engines

@@ -71,7 +71,8 @@ final class ControllerStore: ControllerStoring {
                 vendorID: controller.vendorID,
                 productID: controller.productID,
                 serialNumber: controller.serialNumber,
-                engineChoice: nil
+                engineChoice: nil,
+                bluetoothAddress: BluetoothReconnectStore.address(fromSerial: controller.serialNumber)
             )
         )
         save(current)

@@ -11,7 +11,7 @@ struct MainWindowView<
 >: View {
     /// Saved and detected controllers (the model `ControllerPickerSheet` works with).
     let controllers: WizardModel
-    /// Paired Bluetooth devices for the 添加手柄 sheet, including wake reconnect.
+    /// Bluetooth helper for connecting saved and picker-selected pads.
     let bluetooth: BluetoothPanelModel
     let xhaptics: XHaptics
     let enhanced: EnhancedSettingsModel

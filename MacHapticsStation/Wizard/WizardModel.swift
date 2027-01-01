@@ -57,7 +57,10 @@ final class WizardModel: ObservableObject {
         guard !isDetecting, let detector else { return }
         isDetecting = true
         detector.onControllersChanged = { [weak self] controllers in
-            Self.onMain { self?.detectedControllers = controllers }
+            Self.onMain {
+                self?.detectedControllers = controllers
+                self?.reconcileSavedControllers(with: controllers)
+            }
         }
         detector.start()
     }
@@ -114,27 +117,143 @@ final class WizardModel: ObservableObject {
     // Used by the main UI's 添加手柄 page and its `ControllerPickerSheet`.
 
     func isAdded(_ controller: DetectedController) -> Bool {
-        savedControllers.contains { $0.id == controller.id }
+        if savedControllers.contains(where: { $0.matches(controller) }) { return true }
+        return false
     }
 
-    func addControllers(_ controllers: [DetectedController]) {
-        let new = controllers.filter { !isAdded($0) }
+    func isAdded(_ controller: DetectedController, bluetoothAddress: String?) -> Bool {
+        if isAdded(controller) { return true }
+        if let bluetoothAddress, isAdded(bluetoothAddress: bluetoothAddress) { return true }
+        return false
+    }
+
+    func isAdded(bluetoothAddress: String) -> Bool {
+        let normalized = BluetoothReconnectStore.normalize(bluetoothAddress)
+        guard !normalized.isEmpty else { return false }
+        return savedControllers.contains { $0.resolvedBluetoothAddress == normalized }
+    }
+
+    func detectedController(
+        matching saved: SavedController,
+        bluetoothAddressForDetected: ((DetectedController) -> String?)? = nil
+    ) -> DetectedController? {
+        if let live = detectedControllers.first(where: { saved.matches($0) }) {
+            return live
+        }
+        if let address = saved.resolvedBluetoothAddress, let bluetoothAddressForDetected {
+            if let live = detectedControllers.first(where: { bluetoothAddressForDetected($0) == address }) {
+                return live
+            }
+        }
+        if saved.isBluetoothOnly || saved.resolvedBluetoothAddress != nil {
+            return uniqueNameMatch(saved, in: detectedControllers)
+        }
+        return nil
+    }
+
+    func addControllers(
+        _ controllers: [DetectedController],
+        bluetoothAddresses: [String: String] = [:]
+    ) {
+        let new = controllers.filter { controller in
+            let address = bluetoothAddresses[controller.id]
+                ?? BluetoothReconnectStore.address(fromSerial: controller.serialNumber)
+            return !isAdded(controller, bluetoothAddress: address)
+        }
         guard !new.isEmpty else { return }
-        savedControllers += new.map {
-            SavedController(
-                id: $0.id,
-                name: $0.name,
-                vendorID: $0.vendorID,
-                productID: $0.productID,
-                serialNumber: $0.serialNumber
+        savedControllers += new.map { controller in
+            let address = bluetoothAddresses[controller.id]
+                ?? BluetoothReconnectStore.address(fromSerial: controller.serialNumber)
+            return SavedController(
+                id: controller.id,
+                name: controller.name,
+                vendorID: controller.vendorID,
+                productID: controller.productID,
+                serialNumber: controller.serialNumber,
+                bluetoothAddress: address
             )
         }
         store?.save(savedControllers)
     }
 
+    /// Saves pads that never enumerated as HID (misidentified Bluetooth rows).
+    func addBluetoothControllers(_ devices: [BluetoothPairedDevice]) {
+        let new = devices.filter { !isAdded(bluetoothAddress: $0.address) }
+        guard !new.isEmpty else { return }
+        savedControllers += new.map { device in
+            SavedController(
+                id: SavedController.bluetoothOnlyID(address: device.address),
+                name: device.name,
+                serialNumber: device.address,
+                bluetoothAddress: BluetoothReconnectStore.normalize(device.address)
+            )
+        }
+        store?.save(savedControllers)
+    }
+
+    /// Fills missing Bluetooth addresses on existing saves using paired-pad names.
+    func attachBluetoothAddresses(from devices: [BluetoothPairedDevice]) {
+        var changed = false
+        for index in savedControllers.indices {
+            if savedControllers[index].resolvedBluetoothAddress != nil { continue }
+            let name = savedControllers[index].name
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard !name.isEmpty else { continue }
+            let matches = devices.filter {
+                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name
+            }
+            guard matches.count == 1 else { continue }
+            savedControllers[index].bluetoothAddress = matches[0].address
+            changed = true
+        }
+        if changed {
+            store?.save(savedControllers)
+        }
+    }
+
     func removeController(id: String) {
         savedControllers.removeAll { $0.id == id }
         store?.save(savedControllers)
+    }
+
+    /// When a Bluetooth-only save later enumerates as HID, adopt the live id
+    /// so engine choice and connection status keep working.
+    private func reconcileSavedControllers(with detected: [DetectedController]) {
+        var changed = false
+        for index in savedControllers.indices {
+            guard savedControllers[index].isBluetoothOnly else { continue }
+            guard let live = detected.first(where: { savedControllers[index].matches($0) })
+                    ?? uniqueNameMatch(savedControllers[index], in: detected) else { continue }
+            if savedControllers.contains(where: { $0.id == live.id && $0.id != savedControllers[index].id }) {
+                continue
+            }
+            savedControllers[index].id = live.id
+            savedControllers[index].name = live.name
+            savedControllers[index].vendorID = live.vendorID
+            savedControllers[index].productID = live.productID
+            savedControllers[index].serialNumber = live.serialNumber
+            if savedControllers[index].bluetoothAddress == nil {
+                savedControllers[index].bluetoothAddress =
+                    BluetoothReconnectStore.address(fromSerial: live.serialNumber)
+            }
+            changed = true
+        }
+        if changed {
+            store?.save(savedControllers)
+        }
+    }
+
+    private func uniqueNameMatch(
+        _ saved: SavedController,
+        in detected: [DetectedController]
+    ) -> DetectedController? {
+        let name = saved.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !name.isEmpty else { return nil }
+        let matches = detected.filter {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name
+        }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     // MARK: - Engines

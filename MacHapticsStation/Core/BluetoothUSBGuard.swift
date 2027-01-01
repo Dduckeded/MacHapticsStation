@@ -3,8 +3,8 @@ import IOKit
 import IOKit.hid
 
 /// Detects whether the Flydigi USB controller (37D7:2502) is currently attached.
-/// Used only to skip automatic Bluetooth reconnect after wake; manual clicks
-/// are never blocked.
+/// Used only to skip automatic Bluetooth reconnect of saved pads; a user
+/// checking a disconnected pad in the picker is never blocked.
 enum BluetoothUSBGuard {
     static let usbVendorID = 0x37D7
     static let usbProductID = 0x2502

@@ -38,6 +38,10 @@ struct AddControllerPage: View {
         .sheet(isPresented: $state.isPickerPresented) {
             ControllerPickerSheet(model: model, bluetooth: bluetooth)
         }
+        .onAppear {
+            bluetooth.noteControllerPageAppeared()
+            model.attachBluetoothAddresses(from: bluetooth.controllerLikeDevices)
+        }
     }
 
     private var empty: some View {
@@ -66,7 +70,9 @@ struct AddControllerPage: View {
     }
 
     private func row(_ controller: SavedController) -> some View {
-        let connected = model.detectedControllers.first { $0.id == controller.id }
+        let connected = model.detectedController(matching: controller) {
+            bluetooth.addressMatching($0)
+        }
 
         return StationRow(
             leading: .symbol(controller.iconSystemName, highlighted: connected != nil),
