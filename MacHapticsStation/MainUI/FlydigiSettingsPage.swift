@@ -3,7 +3,6 @@ import SwiftUI
 private final class FlydigiPageState: ObservableObject {
     @Published var newPresetName = ""
     @Published var isConfirmingDelete = false
-    @Published var autoSleepDetailsExpanded = false
 }
 
 /// 飞智震动引擎设置: engine status, presets and the editable draft.
@@ -151,19 +150,9 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
             SwitchRow(title: "人声抑制", isOn: $model.draft.voiceSuppression)
                 .help("强震动时压低背景声音的影响")
             SwitchRow(title: "自动休眠", isOn: $model.draft.autoSleep)
-                .help("手柄无操作达到等待时间后，音频震动会淡出。关闭后把引擎等待时间设为 0 秒，即使手柄闲置也会继续震动。默认开启，等待 900 秒，与原先行为相同。")
+                .help("手柄无操作达到等待时间后，音频震动会淡出。关闭后把引擎等待时间设为 0 秒，即使手柄闲置也会继续震动。默认开启，等待 300 秒，与原先行为相同。")
 
-            DisclosureGroup(isExpanded: $state.autoSleepDetailsExpanded) {
-                autoSleepDetails
-            } label: {
-                Text("详细设置")
-                    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        state.autoSleepDetailsExpanded.toggle()
-                    }
-            }
-            .help("调整自动休眠的等待时间。引擎只提供这一个可写参数。")
+            autoSleepDetails
         }
         .disabled(model.busy)
     }
@@ -182,8 +171,9 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 88, alignment: .trailing)
         }
-        .help("手柄无操作达到该时间后进入休眠。最短 1 秒（约等于瞬间休眠），范围 1–3600 秒，默认 900 秒（15 分钟）。0 由总开关的“关闭”使用（引擎把 0 视为关闭自动休眠）。")
+        .help("手柄无操作达到该时间后进入休眠。最短 1 秒（约等于瞬间休眠），范围 1–300 秒，默认 300 秒（5 分钟）。0 由总开关的“关闭”使用（引擎把 0 视为关闭自动休眠）。")
         .disabled(!model.draft.autoSleep)
+        .padding(.leading, 20)
         .padding(.top, 4)
     }
 

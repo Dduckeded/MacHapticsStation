@@ -35,6 +35,8 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
     private var syncing = false
     private var pendingSliderSync = false
     private var sliderTask: Task<Void, Never>?
+    private var pendingWaitSync = false
+    private var waitTask: Task<Void, Never>?
     private var builtinConfigs: [String: [String: Any]] = [:]
     private var customConfigs: [String: [String: Any]] = [:]
     private var customNames: [String: String] = [:]
@@ -47,6 +49,7 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
     }
 
     func refresh() async {
+        await flushPendingWaitSync()
         await refreshStatus(reloadConfig: true)
         if engineOnline || XHapticsLauncher.engineRunning() {
             XHapticsIdleSleepWatcher.shared.start()
@@ -253,7 +256,18 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
     }
 
     private func handleDraftChange(from old: XHapticsDraft, to new: XHapticsDraft) {
-        if old.autoSleep != new.autoSleep || old.autoSleepHoldSec != new.autoSleepHoldSec {
+        // Wait-slider ticks only update the draft. Intent save + engine PUT
+        // wait until the drag pauses, otherwise every step writes a file and
+        // hits the network.
+        if XHapticsDraftMapping.onlyWaitSliderChanged(from: old, to: new) {
+            scheduleWaitSync()
+            return
+        }
+        // Toggle and other edits send immediately, including any wait that
+        // was still sitting in the debounce window.
+        cancelWaitTask()
+        if pendingWaitSync || old.autoSleep != new.autoSleep || old.autoSleepHoldSec != new.autoSleepHoldSec {
+            pendingWaitSync = false
             XHapticsAutoSleepIntent.save(autoSleep: new.autoSleep, holdSec: new.autoSleepHoldSec)
         }
         if XHapticsDraftMapping.onlySlidersChanged(from: old, to: new) {
@@ -284,8 +298,57 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
         }
     }
 
+    /// Coalesce wait-slider ticks. The task always reads the live draft when
+    /// it fires, so the last value is what gets saved and PUT. Cancelling a
+    /// previous task only drops that timer; `pendingWaitSync` stays set until
+    /// `commitWaitSync` actually sends.
+    private func scheduleWaitSync() {
+        pendingWaitSync = true
+        waitTask?.cancel()
+        waitTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard let self, !Task.isCancelled else { return }
+            await self.commitWaitSync()
+        }
+    }
+
+    private func cancelWaitTask() {
+        waitTask?.cancel()
+        waitTask = nil
+    }
+
+    /// Send any coalesced wait immediately. Used when the debounce fires, and
+    /// before refresh reloads config so a mid-drag value cannot be overwritten
+    /// by a stale intent file or engine snapshot.
+    private func flushPendingWaitSync() async {
+        cancelWaitTask()
+        guard pendingWaitSync else { return }
+        // Persist first so a concurrent refresh cannot reload the previous wait.
+        XHapticsAutoSleepIntent.save(autoSleep: draft.autoSleep, holdSec: draft.autoSleepHoldSec)
+        fullConfig = XHapticsDraftMapping.apply(draft, to: fullConfig)
+        while syncing {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        await commitWaitSync()
+    }
+
+    private func commitWaitSync() async {
+        guard pendingWaitSync else { return }
+        if syncing {
+            return
+        }
+        pendingWaitSync = false
+        waitTask = nil
+        XHapticsAutoSleepIntent.save(autoSleep: draft.autoSleep, holdSec: draft.autoSleepHoldSec)
+        fullConfig = XHapticsDraftMapping.apply(draft, to: fullConfig)
+        await pushDraft(announce: false)
+    }
+
     private func pushDraft(announce: Bool) async {
         if syncing {
+            if pendingWaitSync {
+                return
+            }
             pendingSliderSync = true
             return
         }
@@ -322,7 +385,9 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
             }
         }
         syncing = false
-        if pendingSliderSync || !XHapticsDraftMapping.configsEqual(fullConfig, savedConfig) {
+        if pendingWaitSync {
+            await commitWaitSync()
+        } else if pendingSliderSync || !XHapticsDraftMapping.configsEqual(fullConfig, savedConfig) {
             let sliderOnly = pendingSliderSync
             pendingSliderSync = false
             if sliderOnly {

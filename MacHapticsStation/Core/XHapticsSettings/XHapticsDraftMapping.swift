@@ -3,11 +3,11 @@ import Foundation
 /// Pure draft ↔ engine-JSON mapping for the simplified settings contract.
 /// Unknown keys in the engine config are preserved when applying a draft.
 enum XHapticsDraftMapping {
-    static let defaultHoldSec = 900
+    static let defaultHoldSec = 300
     /// Positive wait range for the same engine field. 1 second is the shortest
     /// enabled timeout; 0 is reserved for auto-sleep off.
     static let minHoldSec = 1
-    static let maxHoldSec = 3600
+    static let maxHoldSec = 300
     static let holdSecStep = 1
     static let defaultGripMode = "grip_dsp/hpss-balanced"
     static let defaultTriggerMode = "trigger_dsp/hpss-punch"
@@ -45,7 +45,7 @@ enum XHapticsDraftMapping {
             "id": "global",
             "runtime": [
                 "fusionReleaseMs": 100,
-                "gripActiveHoldSec": 900,
+                "gripActiveHoldSec": 300,
                 "triggerDuckGripPct": 20,
                 "triggerDuckUserIndex": -1,
                 "triggerMixCurve": 1,
@@ -104,9 +104,8 @@ enum XHapticsDraftMapping {
         int(value(config, ["runtime", "gripActiveHoldSec"]), defaultHoldSec)
     }
 
-    /// Gain drags are debounced. Auto-sleep wait changes are pushed immediately,
-    /// matching FlydigiLoopback, so a new `gripActiveHoldSec` is not left sitting
-    /// behind a cancelled slider task.
+    /// Gain drags are debounced. Auto-sleep wait changes use their own debounce
+    /// so a drag does not PUT on every tick; the toggle stays immediate.
     static func onlySlidersChanged(from old: XHapticsDraft, to new: XHapticsDraft) -> Bool {
         var neutralizedOld = old
         var neutralizedNew = new
@@ -115,6 +114,17 @@ enum XHapticsDraftMapping {
         neutralizedNew.gripGain = 0
         neutralizedNew.triggerGain = 0
         return neutralizedOld == neutralizedNew && old != new
+    }
+
+    /// True when the only draft field that moved is the auto-sleep wait.
+    /// The master toggle is not neutralized, so on/off stays on the immediate path.
+    static func onlyWaitSliderChanged(from old: XHapticsDraft, to new: XHapticsDraft) -> Bool {
+        guard old.autoSleepHoldSec != new.autoSleepHoldSec else { return false }
+        var neutralizedOld = old
+        var neutralizedNew = new
+        neutralizedOld.autoSleepHoldSec = 0
+        neutralizedNew.autoSleepHoldSec = 0
+        return neutralizedOld == neutralizedNew
     }
 
     static func clampGain(_ value: Double) -> Double {
