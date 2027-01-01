@@ -35,7 +35,9 @@ No code from the installed legacy app was copied.
 The upstream UI calls `ApplicationServiceClient` on a per-user Unix RPC socket. We use the
 shipped signed host's equivalent CLI calls: `ojd virtual show --json` before launch and
 `ojd profile list --json` after opening. The executable selects CLI mode when invoked as `ojd`;
-the launcher uses a temporary symlink and doesn't install a command-line tool or start OJD.
+the launcher uses a temporary symlink and doesn't install a command-line tool. After a fresh
+install or upgrade, `OJDUpdater` runs `ojd service start` so the RPC service is accepting
+requests; ordinary launches still do not start OJD themselves.
 The signed service owns user-space `IOHIDUserDevice` publishing and, when needed, the
 entitled DriverKit user client. The Xbox USB extension is optional transport in 0.9.3,
 not the virtual-pad publisher. Mac Haptics Station does not open it or submit extension requests.
@@ -52,11 +54,12 @@ is also nonfatal. A running game's environment cannot be changed by opening its 
 ## OJD auto-updater (`Core/GameLauncher/OJDUpdater.swift`)
 
 The verification Mac originally ran `0.6.0-alpha.1`, outside the bridge's 0.9 CLI contract, so
-`GameLauncherModel.scanGames()` now upgrades an outdated install in place before reporting status
-(statusText only; one automatic attempt per model lifetime; skipped while a game is launching).
-A missing install is left alone, and a newer family (e.g. `0.10`) is never downgraded — only a
-present, numerically older version triggers the update. `OJDUpdater.forceUpdate` reinstalls
-regardless; `updateIfNeeded` is the no-op-when-current variant used by the model.
+`GameLauncherModel.scanGames()` now installs a missing OJD or upgrades an outdated install in
+place before reporting status (statusText only; one automatic attempt per model lifetime;
+skipped while a game is launching). Launching a game whose persona is not `.off` retries the
+same setup if OJD is still missing or outdated. A newer family (e.g. `0.10`) is never
+downgraded, and a same-or-newer usable install is left alone. `OJDUpdater.forceUpdate`
+reinstalls regardless; `setupIfNeeded` is the no-op-when-current variant used by the model.
 
 - Version discovery: constants at the top (`pinnedVersion = 0.9.3`, GitLab project path, DMG
   permalink template). The GitLab releases API is queried for the newest tag of the pinned `0.9`
@@ -69,11 +72,14 @@ regardless; `updateIfNeeded` is the no-op-when-current variant used by the model
   512-byte UDIF `koly` trailer.
 - Install: quit the running app (`osascript -e 'quit app "OpenJoystickDriver"'`, 8 s grace, then
   TERM/KILL fallback — no-op when nothing runs); move the old app to a dated backup under
-  `~/Library/Application Support/MacHapticsStation/ojd-backup/`; `hdiutil attach -nobrowse
-  -readonly -plist`; `ditto` the new app to `/Applications` (preserves symlinks, xattrs and the
-  code signature); `codesign --verify`; `hdiutil detach`. Any failure after the backup restores
-  the previous version, so the user is never left without an install. `~/Library/Application
-  Support/OpenJoystickDriver/` is never touched — the new app manages its own configuration.
+  `~/Library/Application Support/MacHapticsStation/ojd-backup/` when one exists; `ditto` the
+  new app to `/Applications` (preserves symlinks, xattrs and the code signature; same path as
+  a drag-install of the bundled `.app` — there is no separate OJD installer package);
+  `codesign --verify`. Any failure after the backup restores the previous version, so the user
+  is never left without an install. `~/Library/Application Support/OpenJoystickDriver/` is
+  never touched — the new app manages its own configuration. The copy is unprivileged, matching
+  the existing upgrade path (`/Applications` is group-writable for admin users). After the
+  copy, `ojd service start` opens the host in the background.
 - DriverKit approval is never bypassed. When the registered Xbox USB dext build does not match
   the newly bundled one, the outcome's status names where to approve: 系统设置 → 通用 → 登录项与扩展
   （或 隐私与安全性 → 系统扩展）. The virtual gamepad itself is user-space and needs no approval.

@@ -12,10 +12,10 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
     private var settingKeys: [String: String] = [:]
     private var scanAgain = false
     private var statusRevision = 0
-    /// One automatic update attempt per model lifetime so a failed download is not retried on every scan.
-    private var ojdUpdateAttempted = false
-    /// Appended to the scan status after an update ran (result and any approval hint).
-    private var ojdUpdateNote: String?
+    /// One automatic install/update attempt per model lifetime so a failed copy is not retried on every scan.
+    private var ojdSetupAttempted = false
+    /// Appended to the scan status after an install or update ran (result and any approval hint).
+    private var ojdSetupNote: String?
 
     init(store: LauncherSettingsStore = LauncherSettingsStore()) {
         self.store = store
@@ -64,10 +64,11 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
             }.value
             let installation = await probe.value
             var currentInstallation = installation
-            // An outdated installed OJD is upgraded in place before the scan reports its status.
-            if let revision, !ojdUpdateAttempted, OJDUpdater.updateNeeded(on: installation) {
-                ojdUpdateAttempted = true
-                currentInstallation = (await updateOJDIfNeeded(revision)) ?? installation
+            // A missing OJD is installed from the bundled payload, and an outdated install is
+            // upgraded in place, before the scan reports its status.
+            if let revision, !ojdSetupAttempted, OJDUpdater.setupNeeded(on: installation) {
+                ojdSetupAttempted = true
+                currentInstallation = (await setupOJDIfNeeded(revision, installation: installation)) ?? installation
             }
             settingKeys = keys
             // Read after discovery so an option saved during the scan isn't replaced by old state.
@@ -80,7 +81,7 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
                 return updated
             }
             if let revision {
-                finishStatus(join(["找到 \(entries.count) 款游戏", currentInstallation.status, ojdUpdateNote]
+                finishStatus(join(["找到 \(entries.count) 款游戏", currentInstallation.status, ojdSetupNote]
                     .compactMap { $0 } + settings.errors), revision)
             }
         } while scanAgain && !Task.isCancelled
@@ -91,7 +92,17 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         launchingGameID = game.id
         defer { launchingGameID = nil }
         let revision = beginStatus("正在启动 \(game.name)")
-        let snapshot = await store.snapshot()
+        var snapshot = await store.snapshot()
+        // Persona injection needs OJD. If it is still missing (scan skipped or a previous
+        // install failed), try once more before preparing the launch environment. `.off`
+        // and mapping-disabled launches leave OJD alone.
+        if game.inputBackend != .off, snapshot.preferences.useOJDMappings {
+            let installation = await Task.detached(priority: .utility) { OJDBridge.installation() }.value
+            if OJDUpdater.setupNeeded(on: installation) {
+                _ = await setupOJDIfNeeded(revision, installation: installation)
+                snapshot = await store.snapshot()
+            }
+        }
         guard let context = await Self.launchContext(for: game.bundleURL, backend: game.inputBackend,
                                                      snapshot: snapshot, store: store) else {
             finishStatus("无法启动 \(game.name)：游戏应用已移除或不可执行", revision)
@@ -121,7 +132,7 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
             }.value
             let runningNote = wasRunning && (!context.arguments.isEmpty || !context.environment.isEmpty)
                 ? "游戏已在运行；启动参数和映射仅在重新启动游戏后生效" : nil
-            finishStatus(join(["已打开 \(game.name)", preparation.installation.status,
+            finishStatus(join(["已打开 \(game.name)", preparation.installation.status, ojdSetupNote,
                                preparation.personaNote, runningNote ?? preparation.status, profile]
                               .compactMap { $0 } + snapshot.errors), revision)
         } catch {
@@ -230,23 +241,27 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
         }.value
     }
 
-    /// Upgrades an outdated installed OJD so the bridge can use its 0.9 CLI contract, then
-    /// re-detects the installation. Only statusText is touched; failures are nonfatal.
-    private func updateOJDIfNeeded(_ revision: Int) async -> OJDBridge.Installation? {
-        updateStatus("OJD 版本过旧，正在更新…", revision)
+    /// Installs a missing OJD or upgrades an outdated one so the bridge can use its 0.9 CLI
+    /// contract, then re-detects the installation. Only statusText is touched; failures are
+    /// nonfatal and the game still opens without virtual-pad injection.
+    private func setupOJDIfNeeded(_ revision: Int, installation: OJDBridge.Installation) async -> OJDBridge.Installation? {
+        let installing = OJDUpdater.installNeeded(on: installation)
+        updateStatus(installing ? "未找到 OpenJoystickDriver，正在安装…" : "OJD 版本过旧，正在更新…", revision)
         do {
             let outcome = try await Task.detached(priority: .utility) {
-                try await OJDUpdater.updateIfNeeded { progress in
+                try await OJDUpdater.setupIfNeeded { progress in
                     Task { @MainActor in self.updateStatus(progress.message, revision) }
                 }
             }.value
             guard let outcome else { return nil }
-            ojdUpdateNote = outcome.status
+            ojdSetupNote = outcome.status
             updateStatus(outcome.status, revision)
             return await Task.detached(priority: .utility) { OJDBridge.installation() }.value
         } catch {
-            let note = "OJD 更新失败：\(error.localizedDescription)"
-            ojdUpdateNote = note
+            let note = installing
+                ? "OJD 安装失败：\(error.localizedDescription)"
+                : "OJD 更新失败：\(error.localizedDescription)"
+            ojdSetupNote = note
             updateStatus("\(note)；仍可正常启动游戏", revision)
             return nil
         }

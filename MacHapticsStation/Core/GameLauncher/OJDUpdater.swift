@@ -1,13 +1,14 @@
 import Foundation
 
-/// Upgrades the user's installed OpenJoystickDriver app so the launcher bridge can use its
-/// 0.9 CLI contract. The 0.9.3 app is BUNDLED inside Mac Haptics Station
+/// Installs or upgrades OpenJoystickDriver so the launcher bridge can use its 0.9 CLI
+/// contract. The 0.9.3 app is BUNDLED inside Mac Haptics Station
 /// (`Contents/Resources/payloads/ojd-0.9.3.zip`, MIT OR Apache-2.0): a missing
 /// or outdated install is replaced by extracting the bundled zip — no network.
 /// The GitLab download path runs ONLY when upstream publishes a release NEWER
 /// than the bundled one. The new app is copied over `/Applications` with a dated
 /// backup of the previous version. OJD's own support directory is never touched; the new app
-/// manages its configuration. DriverKit approval is never bypassed: when the bundled Xbox USB
+/// manages its configuration. After a successful copy the host service is started so virtual
+/// pads can be published. DriverKit approval is never bypassed: when the bundled Xbox USB
 /// extension needs (re)approval, the outcome says where to click in System Settings.
 enum OJDUpdater {
     // Bump `pinnedVersion` when a newer release is confirmed against the bridge contract,
@@ -60,11 +61,17 @@ enum OJDUpdater {
         let toVersion: String
         let backupURL: URL?
         let needsDextApproval: Bool
+        let serviceRunning: Bool
 
         var status: String {
             let change = fromVersion.map { "OpenJoystickDriver 已从 \($0) 更新至 \(toVersion)" }
-                ?? "OpenJoystickDriver 已更新至 \(toVersion)"
-            return needsDextApproval ? "\(change)；\(OJDUpdater.dextApprovalHint)" : change
+                ?? "OpenJoystickDriver \(toVersion) 已安装"
+            var parts = [change]
+            if !serviceRunning {
+                parts.append("服务未能启动，游戏仍可打开但不会注入虚拟手柄")
+            }
+            if needsDextApproval { parts.append(OJDUpdater.dextApprovalHint) }
+            return parts.joined(separator: "；")
         }
     }
 
@@ -82,21 +89,38 @@ enum OJDUpdater {
         }
     }
 
+    /// True when `/Applications/OpenJoystickDriver.app` is absent or not executable.
+    /// A same-or-newer family already on disk is left alone.
+    static func installNeeded(on installation: OJDBridge.Installation) -> Bool {
+        installation.version == nil || installation.executable == nil
+    }
+
     /// An outdated install (present but older than the bridge's 0.9.3 contract) is upgraded in
-    /// place. A missing install is left alone — the launcher opens games without OJD — and a
-    /// newer family (for example 0.10) is left for the user, never downgraded.
+    /// place. A newer family (for example 0.10) is left for the user, never downgraded.
     static func updateNeeded(on installation: OJDBridge.Installation) -> Bool {
         guard let version = installation.version, installation.executable != nil,
               !installation.compatible else { return false }
         return version.compare(OJDBridge.sourceVersion, options: .numeric) == .orderedAscending
     }
 
-    /// Detects the installed OJD and updates it only when `updateNeeded(on:)` says so.
-    /// Returns nil when no update was required.
-    static func updateIfNeeded(onProgress: (@Sendable (Progress) -> Void)? = nil) async throws -> Outcome? {
+    /// Missing or outdated installs need the bundled 0.9.3 payload (or a newer 0.9.x).
+    static func setupNeeded(on installation: OJDBridge.Installation) -> Bool {
+        installNeeded(on: installation) || updateNeeded(on: installation)
+    }
+
+    /// Detects the installed OJD and installs or updates it only when `setupNeeded(on:)` says so.
+    /// Returns nil when a same-or-newer usable install is already present.
+    static func setupIfNeeded(onProgress: (@Sendable (Progress) -> Void)? = nil) async throws -> Outcome? {
         let installation = OJDBridge.installation()
-        guard updateNeeded(on: installation) else { return nil }
+        guard setupNeeded(on: installation) else { return nil }
         return try await install(installation: installation, onProgress: onProgress)
+    }
+
+    /// Detects the installed OJD and updates it only when `updateNeeded(on:)` says so.
+    /// Returns nil when no update was required. Prefer `setupIfNeeded` so a missing install
+    /// is also covered.
+    static func updateIfNeeded(onProgress: (@Sendable (Progress) -> Void)? = nil) async throws -> Outcome? {
+        try await setupIfNeeded(onProgress: onProgress)
     }
 
     /// Replaces the installed app even when it is current or missing.
@@ -213,8 +237,9 @@ enum OJDUpdater {
     }
 
     /// Shared tail of both install paths: quit the running app, keep a dated
-    /// backup, copy the new app over `/Applications`, verify the signature,
-    /// then verify the installed version through the bridge.
+    /// backup when replacing an existing install, copy the new app over
+    /// `/Applications`, verify the signature, verify the installed version
+    /// through the bridge, then start the host service.
     private static func replaceInstalledApp(with newApp: URL, version: String,
                                             installation: OJDBridge.Installation,
                                             onProgress: (@Sendable (Progress) -> Void)?) async throws -> Outcome {
@@ -248,10 +273,14 @@ enum OJDUpdater {
         onProgress?(.init(.verifying, "正在验证 OpenJoystickDriver \(version)"))
         let updated = OJDBridge.installation()
         guard updated.version == version, updated.executable != nil else {
-            throw UpdateError.message("OpenJoystickDriver 更新后验证失败（检测到 \(updated.version ?? "未安装")）")
+            throw UpdateError.message("OpenJoystickDriver 安装后验证失败（检测到 \(updated.version ?? "未安装")）")
         }
+        onProgress?(.init(.verifying, "正在启动 OpenJoystickDriver 服务"))
+        let serviceRunning = OJDBridge.ensureServiceRunning(on: updated)
+        // Re-read after the host starts: the Xbox USB dext may register on first launch.
+        let ready = OJDBridge.installation()
         return Outcome(fromVersion: installation.version, toVersion: version, backupURL: backup,
-                       needsDextApproval: needsDextApproval(updated))
+                       needsDextApproval: needsDextApproval(ready), serviceRunning: serviceRunning)
     }
 
     /// The optional Xbox USB DriverKit extension must be (re)approved by the user whenever the

@@ -56,6 +56,21 @@ enum OJDBridge {
         var personaNote: String?
     }
 
+    /// Opens the installed host in the background (`ojd service start`) and waits until its
+    /// RPC service accepts requests. Idempotent when the service is already running. Returns
+    /// false when the host is missing or the service does not come up — the launcher then
+    /// opens games without virtual-pad injection.
+    static func ensureServiceRunning(on installation: Installation = OJDBridge.installation()) -> Bool {
+        guard installation.executable != nil else { return false }
+        do {
+            // `service start` waits up to the CLI timeout (default 5 s) for the RPC socket.
+            let result = try invokeCLI(["service", "start"], timeout: 8, commandTimeout: 15, on: installation)
+            return result.status == 0
+        } catch {
+            return false
+        }
+    }
+
     static func installation() -> Installation {
         // Read the plists directly instead of Bundle(url:): Foundation caches bundle metadata
         // by path, so an app replaced in place by OJDUpdater would keep reporting the old
@@ -458,6 +473,17 @@ enum OJDBridge {
 
     private static func readCLI<T: Decodable>(_ args: [String], timeout: Int = 2,
                                               on installation: Installation) throws -> T {
+        let result = try invokeCLI(args, timeout: timeout, on: installation)
+        guard result.status == 0 else { throw BridgeError.unavailable }
+        let reply = try JSONDecoder().decode(CLIReply<T>.self, from: result.output)
+        guard reply.apiVersion == LauncherOJDSettings.apiVersion else { throw BridgeError.unexpectedReply }
+        return reply.payload
+    }
+
+    /// Runs the signed host as `ojd` through a temporary symlink. Does not install a CLI
+    /// onto PATH. `commandTimeout` is the process wait; `timeout` is the CLI `--timeout`.
+    private static func invokeCLI(_ args: [String], timeout: Int, commandTimeout: TimeInterval = 8,
+                                  on installation: Installation) throws -> LauncherCommand.Result {
         guard let executable = installation.executable else { throw BridgeError.unavailable }
         let manager = FileManager.default
         let temporary = manager.temporaryDirectory.appending(path: "mhs-ojd-\(UUID().uuidString)")
@@ -471,11 +497,8 @@ enum OJDBridge {
         try manager.createSymbolicLink(at: cli, withDestinationURL: executable)
         // `virtual set`/`reset` wait for the service to swap the virtual device; give them the
         // 5 s the CLI itself uses as its default for those commands.
-        let result = try LauncherCommand.run(cli.path, args + ["--json", "--no-input", "--timeout", String(timeout)])
-        guard result.status == 0 else { throw BridgeError.unavailable }
-        let reply = try JSONDecoder().decode(CLIReply<T>.self, from: result.output)
-        guard reply.apiVersion == LauncherOJDSettings.apiVersion else { throw BridgeError.unexpectedReply }
-        return reply.payload
+        return try LauncherCommand.run(cli.path, args + ["--json", "--no-input", "--timeout", String(timeout)],
+                                       timeout: commandTimeout)
     }
 }
 
@@ -484,7 +507,8 @@ enum OJDBridge {
 enum LauncherCommand {
     struct Result { let status: Int32; let output: Data }
 
-    static func run(_ executable: String, _ arguments: [String]) throws -> Result {
+    static func run(_ executable: String, _ arguments: [String],
+                    timeout: TimeInterval = 8) throws -> Result {
         let process = Process()
         let stdout = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -496,7 +520,7 @@ enum LauncherCommand {
         let stop = DispatchWorkItem {
             if process.isRunning { process.terminate() }
         }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8, execute: stop)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: stop)
         defer { stop.cancel() }
         let data = stdout.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
