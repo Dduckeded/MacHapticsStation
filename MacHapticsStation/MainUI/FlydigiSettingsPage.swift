@@ -159,6 +159,9 @@ struct FlydigiSettingsPage<Model: XHapticsSettingsModel>: View {
                 Text("详细设置")
                     .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                     .contentShape(Rectangle())
+                    .onTapGesture {
+                        state.autoSleepDetailsExpanded.toggle()
+                    }
             }
             .help("调整自动休眠的等待时间。引擎只提供这一个可写参数。")
         }
