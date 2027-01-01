@@ -199,11 +199,12 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
 
     /// Resolves everything needed to open a game: OJD launch arguments/environment and the
     /// virtual gamepad preparation. A persona backend is applied to the connected controllers
-    /// through OJD before the game opens; `.auto` forces no persona and only clears overrides
-    /// Station itself applied earlier; `.off` skips OJD entirely and opens the app plainly.
-    /// Which overrides Station applied is recorded (and the derived SDL backend hint mirrored
-    /// into OJD's per-app launch setting) through `store`. Separate from `launch(_:)` so the
-    /// branching can be exercised without opening anything.
+    /// through OJD before the game opens; `.auto` inspects the game bundle and applies a
+    /// detected persona when one is recognized, otherwise it forces no persona and only clears
+    /// overrides Station itself applied earlier; `.off` skips OJD entirely and opens the app
+    /// plainly. Which overrides Station applied is recorded (and the derived SDL backend hint
+    /// mirrored into OJD's per-app launch setting) through `store`. Separate from `launch(_:)`
+    /// so the branching can be exercised without opening anything.
     nonisolated static func launchContext(for bundleURL: URL, backend: GameInputBackend,
                                           snapshot: LauncherSettingsStore.Snapshot,
                                           store: LauncherSettingsStore? = nil) async -> LaunchContext? {
@@ -218,6 +219,7 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
             let preparation = OJDBridge.prepareLaunch(
                 environment: setting.environment, backend: backend,
                 recordedOverrides: snapshot.preferences.appliedPersonaOverrides,
+                bundleURL: bundle.bundleURL,
                 useOJD: snapshot.preferences.useOJDMappings)
             if let application = preparation.personaApplication {
                 let applied = application.appliedOverrides

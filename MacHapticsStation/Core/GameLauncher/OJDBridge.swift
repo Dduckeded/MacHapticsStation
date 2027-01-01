@@ -51,7 +51,9 @@ enum OJDBridge {
         /// The SDL Apple GameController backend hint the live personas call for, mirrored into
         /// OJD's per-app launch setting so `ojd virtual launch` behaves like a Station launch.
         var sdlGameControllerBackend: Bool?
-        /// Status note about the serving persona — for `.auto`, OJD's current detection result
+        /// Status note about the serving persona — for `.auto`, the bundle-aware detection
+        /// result when a persona was chosen (e.g. "自动：检测到 InControl 输入栈，已选用旧 Unity
+        /// 兼容类型"), otherwise OJD's current automatic result
         /// (e.g. "自动 → Steam/SDL（Xbox Wireless Controller）").
         var personaNote: String?
     }
@@ -119,24 +121,30 @@ enum OJDBridge {
     /// game executable directly (bundles may need normal Launch Services activation).
     ///
     /// The game's backend choice is applied first: a persona backend is set on every connected
-    /// controller (`ojd virtual set`, persisted by OJD per controller model), while `.auto`
-    /// forces nothing and only clears overrides Station itself applied earlier. The SDL
-    /// GameController backend hints then follow the persona that actually serves the controller,
-    /// not the menu choice. With `useOJD` off nothing is changed on OJD itself.
+    /// controller (`ojd virtual set`, persisted by OJD per controller model). `.auto` inspects
+    /// the game bundle first and, when a known input stack is found, applies that persona the
+    /// same way a manual choice would; otherwise it forces nothing and only clears overrides
+    /// Station itself applied earlier. The SDL GameController backend hints then follow the
+    /// persona that actually serves the controller, not the menu choice. With `useOJD` off
+    /// nothing is changed on OJD itself.
     static func prepareLaunch(environment: [String: String], backend: GameInputBackend,
                               recordedOverrides: [String: String] = [:],
+                              bundleURL: URL? = nil,
                               useOJD: Bool, on installation: Installation = OJDBridge.installation()) -> LaunchPreparation {
         var preparation = LaunchPreparation(installation: installation, environment: environment)
         guard useOJD, installation.compatible else { return preparation }
         do {
+            let detection = backend == .auto ? bundleURL.map { detectAutoPersona(for: $0) } : nil
+            let appliedBackend = detection?.resolvedBackend ?? backend
             let initial: VirtualReport = try readCLI(["virtual", "show"], on: installation)
-            let application = applyPersona(backend, report: initial,
+            let application = applyPersona(appliedBackend, report: initial,
                                            recordedOverrides: recordedOverrides, on: installation)
             preparation.personaApplication = application
             // A persona change replaces the virtual device, so read the live state again.
             let report: VirtualReport = application.changed
                 ? try readCLI(["virtual", "show"], on: installation) : initial
-            preparation.personaNote = personaNote(for: backend, report: report, application: application)
+            preparation.personaNote = personaNote(for: backend, detection: detection,
+                                                  report: report, application: application)
             let handles = report.profiles.compactMap { persona in
                 report.controllers.first { $0.profile == persona && $0.sdl != nil }?.sdl
             }
@@ -167,8 +175,121 @@ enum OJDBridge {
     /// raw value). It is the one persona SDL games cannot read with their default hints.
     static let gameControllerCompatiblePersona = "GameControllerCompatible"
 
+    /// Result of inspecting a game bundle for `.auto`. `resolvedBackend` is a concrete
+    /// persona backend when a justified marker was found; nil means keep OJD's
+    /// controller-based automatic selection.
+    struct AutoPersonaDetection: Sendable {
+        /// Concrete backend to apply, or nil to leave OJD on automatic selection.
+        let resolvedBackend: GameInputBackend?
+        /// Short Simplified-Chinese reason for logs and the status line.
+        let reason: String
+        /// Status-line note when a persona was chosen from the bundle; nil on fallback.
+        let note: String?
+    }
+
+    /// Inspects a game bundle and, when the evidence is strong enough, names the persona
+    /// `.auto` should apply. Pure with respect to OJD: it only reads the bundle on disk.
+    ///
+    /// Justified rule (OJD 0.9.3 changelog and Playing Games docs): `InControlCompatible`
+    /// is the DualShock 4 persona for older Unity games that use InControl, and OJD's own
+    /// automatic selection never picks it. Hollow Knight: Silksong is the named example
+    /// and ships `Contents/PlugIns/InControlNative.bundle` plus Unity player markers.
+    /// Other personas stay on fallback: `GameControllerCompatible` is documented as
+    /// breaking SDL 3 and some Steam titles, and `GCSupports*` keys do not prove a game
+    /// cannot read the default Xbox USB persona; DualSense has no cheap bundle marker.
+    static func detectAutoPersona(for bundleURL: URL) -> AutoPersonaDetection {
+        let bundle = bundleURL.resolvingSymlinksInPath().standardizedFileURL
+        if isUnityBundle(bundle), let marker = inControlMarker(in: bundle) {
+            return AutoPersonaDetection(
+                resolvedBackend: .legacyUnity,
+                reason: "检测到 InControl 输入栈（\(marker)）",
+                note: "自动：检测到 InControl 输入栈，已选用旧 Unity 兼容类型"
+            )
+        }
+        return AutoPersonaDetection(
+            resolvedBackend: nil,
+            reason: "未发现可识别的输入栈标记，沿用 OJD 自动选择",
+            note: nil
+        )
+    }
+
+    /// Unity Mac players ship `UnityPlayer.dylib`, `UnityBuildNumber`, a `Unity Player`
+    /// get-info string, `PlayerApplication`, and/or `globalgamemanagers` under
+    /// `Contents/Resources/Data` (current) or `Contents/Data` (older).
+    private static func isUnityBundle(_ bundleURL: URL) -> Bool {
+        let contents = bundleURL.appending(path: "Contents")
+        let manager = FileManager.default
+        let unityFiles = [
+            "Frameworks/UnityPlayer.dylib",
+            "UnityPlayer.dylib",
+            "UnityPlayer.app",
+            "Resources/Data/globalgamemanagers",
+            "Data/globalgamemanagers",
+            "Resources/Data/boot.config",
+            "Data/boot.config",
+        ]
+        if unityFiles.contains(where: { manager.fileExists(atPath: contents.appending(path: $0).path) }) {
+            return true
+        }
+        guard let info = plist(at: contents.appending(path: "Info.plist")) else { return false }
+        if info["UnityBuildNumber"] != nil { return true }
+        if let getInfo = info["CFBundleGetInfoString"] as? String, getInfo.contains("Unity Player") {
+            return true
+        }
+        return (info["NSPrincipalClass"] as? String) == "PlayerApplication"
+    }
+
+    /// InControl's native plugin is `InControlNative.bundle` under `PlugIns` (macOS) or
+    /// `Plugins`. Managed titles may ship `InControl.dll`. Distinctive strings in the
+    /// player or `Assembly-CSharp.dll` cover games that embed InControl without those files.
+    private static func inControlMarker(in bundleURL: URL) -> String? {
+        let contents = bundleURL.appending(path: "Contents")
+        let manager = FileManager.default
+        let nativeBundles = [
+            "PlugIns/InControlNative.bundle",
+            "Plugins/InControlNative.bundle",
+            "InControlNative.bundle",
+        ]
+        if let match = nativeBundles.first(where: { manager.fileExists(atPath: contents.appending(path: $0).path) }) {
+            return match
+        }
+        for managed in ["Resources/Data/Managed", "Data/Managed"] {
+            let directory = contents.appending(path: managed)
+            let names = (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+            if let dll = names.first(where: {
+                $0.lowercased().contains("incontrol") && $0.lowercased().hasSuffix(".dll")
+            }) {
+                return "\(managed)/\(dll)"
+            }
+        }
+        var scanTargets = [
+            contents.appending(path: "Resources/Data/Managed/Assembly-CSharp.dll"),
+            contents.appending(path: "Data/Managed/Assembly-CSharp.dll"),
+        ]
+        if let executable = plist(at: contents.appending(path: "Info.plist"))?["CFBundleExecutable"] as? String {
+            scanTargets.append(contents.appending(path: "MacOS/\(executable)"))
+        }
+        let needles = ["InControlNative", "InControlInputModule", "InControlVersion", "InControl.Internal"]
+        for url in scanTargets where fileContainsAny(url, needles: needles, maxBytes: 32 * 1024 * 1024) {
+            return url.lastPathComponent
+        }
+        return nil
+    }
+
+    /// True when `url` is a readable file no larger than `maxBytes` and contains any needle.
+    private static func fileContainsAny(_ url: URL, needles: [String], maxBytes: Int) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize, size > 0, size <= maxBytes,
+              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else { return false }
+        return needles.contains { needle in
+            data.range(of: Data(needle.utf8)) != nil
+        }
+    }
+
     /// OJD 0.9.3's persona identifiers, as `ojd virtual set` accepts them (lowercase
-    /// kebab-case). `.auto` forces no persona; `.off` never reaches OJD at all.
+    /// kebab-case). `.auto` itself forces no persona here — `prepareLaunch` may resolve it
+    /// to a concrete backend after inspecting the game bundle. `.off` never reaches OJD.
     static func personaIdentifier(for backend: GameInputBackend) -> String? {
         switch backend {
         case .steamSdl: return "sdl-compatible"
@@ -336,12 +457,26 @@ enum OJDBridge {
         return application
     }
 
-    /// Builds the status note about the persona serving the connected controllers: for `.auto`,
-    /// OJD's current detection result; for a chosen persona, only the surprises (a persona the
+    /// Builds the status note about the persona serving the connected controllers: for `.auto`
+    /// with a bundle-detected persona, what was detected and why; for `.auto` fallback, OJD's
+    /// current detection result; for a chosen persona, only the surprises (a persona the
     /// controller cannot serve, so automatic selection ran instead).
-    private static func personaNote(for backend: GameInputBackend, report: VirtualReport,
-                                    application: PersonaApplication) -> String? {
+    private static func personaNote(for backend: GameInputBackend, detection: AutoPersonaDetection?,
+                                    report: VirtualReport, application: PersonaApplication) -> String? {
         if !application.failures.isEmpty { return application.failures.joined(separator: "；") }
+        if backend == .auto, let detection, let resolved = detection.resolvedBackend, let note = detection.note {
+            let expected = personaIdentifier(for: resolved).map(personaRawValue(forIdentifier:))
+            let surprises = report.controllers.compactMap { controller -> String? in
+                let name = controller.name ?? "手柄"
+                guard let profile = controller.profile, controller.unavailable != true else { return nil }
+                if let expected, profile == expected { return nil }
+                if controller.source == "automaticAfterRejecting" {
+                    return "\(name) 不支持所选虚拟手柄，已自动改用 \(personaLabel(forRawValue: profile))"
+                }
+                return "\(name) 当前为 \(personaLabel(forRawValue: profile))"
+            }
+            return surprises.isEmpty ? note : ([note] + surprises).joined(separator: "；")
+        }
         let notes = report.controllers.compactMap { controller -> String? in
             let name = controller.name ?? "手柄"
             guard let profile = controller.profile, controller.unavailable != true else { return nil }
