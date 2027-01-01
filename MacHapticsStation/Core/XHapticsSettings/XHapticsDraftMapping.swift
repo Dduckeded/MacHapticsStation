@@ -100,15 +100,20 @@ enum XHapticsDraftMapping {
         NSDictionary(dictionary: lhs).isEqual(to: rhs)
     }
 
+    static func engineHoldSec(_ config: [String: Any]) -> Int {
+        int(value(config, ["runtime", "gripActiveHoldSec"]), defaultHoldSec)
+    }
+
+    /// Gain drags are debounced. Auto-sleep wait changes are pushed immediately,
+    /// matching FlydigiLoopback, so a new `gripActiveHoldSec` is not left sitting
+    /// behind a cancelled slider task.
     static func onlySlidersChanged(from old: XHapticsDraft, to new: XHapticsDraft) -> Bool {
         var neutralizedOld = old
         var neutralizedNew = new
         neutralizedOld.gripGain = 0
         neutralizedOld.triggerGain = 0
-        neutralizedOld.autoSleepHoldSec = 0
         neutralizedNew.gripGain = 0
         neutralizedNew.triggerGain = 0
-        neutralizedNew.autoSleepHoldSec = 0
         return neutralizedOld == neutralizedNew && old != new
     }
 

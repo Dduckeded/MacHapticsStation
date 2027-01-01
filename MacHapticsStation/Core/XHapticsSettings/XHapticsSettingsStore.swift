@@ -43,10 +43,15 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
         reloadPresets()
         loadLocalProfiles()
         loadLocalConfig()
+        XHapticsIdleSleepWatcher.shared.start()
     }
 
     func refresh() async {
         await refreshStatus(reloadConfig: true)
+        if engineOnline || XHapticsLauncher.engineRunning() {
+            XHapticsIdleSleepWatcher.shared.start()
+            await repushAutoSleepIfNeeded()
+        }
         if !engineOnline {
             Task.detached { XHapticsLauncher.warmServer() }
         }
@@ -90,6 +95,7 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
             await refresh()
             if ready {
                 await pushDraft(announce: false)
+                XHapticsIdleSleepWatcher.shared.start()
                 statusText = "已连接本地引擎"
             } else if engineExited || !XHapticsLauncher.engineRunning() {
                 statusText = "引擎启动后退出，请查看 loopback.log"
@@ -102,6 +108,7 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
 
     func stopEngine() async {
         busy = true
+        XHapticsIdleSleepWatcher.shared.stop()
         await Task.detached { XHapticsLauncher.stop(killServer: false) }.value
         try? await Task.sleep(nanoseconds: 250_000_000)
         await refresh()
@@ -231,18 +238,40 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
         fullConfig = config
         savedConfig = config
         self.revision = revision
-        draft = draftPreservingHold(from: config)
+        var next = draftPreservingHold(from: config)
+        if let intent = XHapticsAutoSleepIntent.loadIfPresent() {
+            next.autoSleep = intent.autoSleep
+            next.autoSleepHoldSec = intent.holdSec
+        } else {
+            XHapticsAutoSleepIntent.save(autoSleep: next.autoSleep, holdSec: next.autoSleepHoldSec)
+        }
+        draft = next
+        fullConfig = XHapticsDraftMapping.apply(draft, to: fullConfig)
         loadedConfig = true
         hydrating = false
         ensureCurrentModesListed()
     }
 
     private func handleDraftChange(from old: XHapticsDraft, to new: XHapticsDraft) {
+        if old.autoSleep != new.autoSleep || old.autoSleepHoldSec != new.autoSleepHoldSec {
+            XHapticsAutoSleepIntent.save(autoSleep: new.autoSleep, holdSec: new.autoSleepHoldSec)
+        }
         if XHapticsDraftMapping.onlySlidersChanged(from: old, to: new) {
             scheduleSliderSync()
         } else {
             Task { await pushDraft(announce: true) }
         }
+    }
+
+    /// If the engine still reports a different `gripActiveHoldSec` than the
+    /// settings-page wait, push the draft again. Live GET showed the stored
+    /// field can sit at 0 while the session keeps its previous timeout.
+    private func repushAutoSleepIfNeeded() async {
+        let intended = draft.autoSleep ? XHapticsDraftMapping.clampHoldSec(draft.autoSleepHoldSec) : 0
+        let engineHold = XHapticsDraftMapping.engineHoldSec(savedConfig)
+        guard intended != engineHold else { return }
+        fullConfig = XHapticsDraftMapping.apply(draft, to: fullConfig)
+        await pushDraft(announce: false)
     }
 
     private func scheduleSliderSync() {
@@ -273,6 +302,7 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
             }
             savedConfig = fullConfig
             loadedConfig = true
+            XHapticsIdleSleepWatcher.shared.noteConfigPushed()
             if announce {
                 statusText = engineOnline ? "已同步到全局" : "已保存本地设置"
             } else if shouldReplaceStatus(statusText) {
@@ -307,31 +337,43 @@ final class XHapticsSettingsModelImpl: ObservableObject, @preconcurrency XHaptic
         var config = outgoing
         config["id"] = "global"
         let path = "/api/v1/xhaptics/realtime-audio/configurations/global"
+        let requestedHold = XHapticsDraftMapping.engineHoldSec(config)
         do {
             let snap = try await client.put(path, body: ["config": config, "expectedRevision": revision])
-            revision = snap["revision"] as? Int ?? revision
-            if let saved = snap["config"] as? [String: Any] {
-                hydrating = true
-                fullConfig = saved
-                draft = draftPreservingHold(from: saved)
-                hydrating = false
-            } else {
-                fullConfig = config
-            }
+            try await adoptPutResult(snap, outgoing: config, requestedHold: requestedHold, path: path)
         } catch {
             let snap = try await client.get(path)
             revision = snap["revision"] as? Int ?? revision
             let retry = try await client.put(path, body: ["config": config, "expectedRevision": revision])
+            try await adoptPutResult(retry, outgoing: config, requestedHold: requestedHold, path: path)
+        }
+    }
+
+    private func adoptPutResult(
+        _ snap: [String: Any],
+        outgoing: [String: Any],
+        requestedHold: Int,
+        path: String
+    ) async throws {
+        revision = snap["revision"] as? Int ?? revision
+        var saved = (snap["config"] as? [String: Any]) ?? outgoing
+        if XHapticsDraftMapping.engineHoldSec(saved) != requestedHold {
+            saved = XHapticsDraftMapping.write(saved, ["runtime", "gripActiveHoldSec"], requestedHold)
+            saved["id"] = "global"
+            let retry = try await client.put(path, body: ["config": saved, "expectedRevision": revision])
             revision = retry["revision"] as? Int ?? revision
-            if let saved = retry["config"] as? [String: Any] {
-                hydrating = true
-                fullConfig = saved
-                draft = draftPreservingHold(from: saved)
-                hydrating = false
-            } else {
-                fullConfig = config
+            saved = (retry["config"] as? [String: Any]) ?? saved
+            if XHapticsDraftMapping.engineHoldSec(saved) != requestedHold {
+                saved = XHapticsDraftMapping.write(saved, ["runtime", "gripActiveHoldSec"], requestedHold)
             }
         }
+        hydrating = true
+        fullConfig = saved
+        var next = draftPreservingHold(from: saved)
+        next.autoSleep = draft.autoSleep
+        next.autoSleepHoldSec = draft.autoSleepHoldSec
+        draft = next
+        hydrating = false
     }
 
     // MARK: - Presets

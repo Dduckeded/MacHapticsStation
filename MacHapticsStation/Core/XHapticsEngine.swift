@@ -396,6 +396,7 @@ final class XHapticsEngine: HapticEngine {
             try Task.checkCancellation()
             do {
                 try await client.connect(timeout: 1.5)
+                XHapticsIdleSleepWatcher.shared.start()
                 return
             } catch EngineError.message(let text) where text == XHapticsLauncher.foreignInstanceMessage {
                 throw EngineError.message(text)
@@ -406,6 +407,7 @@ final class XHapticsEngine: HapticEngine {
     }
 
     func stop() {
+        XHapticsIdleSleepWatcher.shared.stop()
         XHapticsLauncher.stop(killServer: false)
     }
 }
