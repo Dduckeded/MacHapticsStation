@@ -344,6 +344,11 @@ final class FlydigiRumbleOutput: RumbleOutput {
 
 // MARK: - Category → envelope → motors
 
+/// Receives the stem-separation layer's motor intensities (see
+/// Core/AudioSeparation/). HapticOutput combines them additively with the
+/// whole-mix category envelope: per motor, max(category, stem).
+extension HapticOutput: StemHapticSink {}
+
 /// Applies HapticGains attack / release envelopes and drives a RumbleOutput.
 final class HapticOutput: @unchecked Sendable {
     private let rumble: RumbleOutput
@@ -355,11 +360,32 @@ final class HapticOutput: @unchecked Sendable {
     private var targetEnvelope: Float = 0
     private var lastTick = Date()
 
+    // Stem-separation layer (additive; nil/0 = layer off).
+    private var stemLow: Float = 0
+    private var stemHigh: Float = 0
+
     init(rumble: RumbleOutput) {
         self.rumble = rumble
     }
 
     var isControllerConnected: Bool { rumble.isConnected }
+
+    /// Latest per-motor intensity from the stem-separation layer (0...1).
+    /// Called on the separator's background queue; applied on the next
+    /// per-hop update() tick (≤ ~10.7 ms later).
+    func setStemLayer(low: Float, high: Float) {
+        lock.lock()
+        stemLow = min(1, max(0, low))
+        stemHigh = min(1, max(0, high))
+        lock.unlock()
+    }
+
+    func clearStemLayer() {
+        lock.lock()
+        stemLow = 0
+        stemHigh = 0
+        lock.unlock()
+    }
 
     /// Call once per classified hop. `active` is false when audio is silent
     /// or the category should release.
@@ -409,7 +435,11 @@ final class HapticOutput: @unchecked Sendable {
 
         let low = Float(currentGains.lowGain) * envelope
         let high = Float(currentGains.highGain) * envelope
-        rumble.setRumble(low: low, high: high)
+        // Additive stem-separation layer: can only add intensity, never
+        // mute the whole-mix classifier path.
+        let combinedLow = max(low, stemLow)
+        let combinedHigh = max(high, stemHigh)
+        rumble.setRumble(low: combinedLow, high: combinedHigh)
         lastTick = Date()
     }
 
@@ -418,6 +448,8 @@ final class HapticOutput: @unchecked Sendable {
         envelope = 0
         targetEnvelope = 0
         currentCategory = nil
+        stemLow = 0
+        stemHigh = 0
         lock.unlock()
         rumble.setRumble(low: 0, high: 0)
         rumble.stop()

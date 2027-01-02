@@ -39,6 +39,9 @@ final class AdaptiveRuntime: @unchecked Sendable {
     private let analyzer = RealtimeAnalyzer()
     private var classifier = HapticClassifier(profile: nil)
     private var output: HapticOutput?
+    // Additive stem-separation layer (Core/AudioSeparation/). Feature-flagged
+    // off by default; no-op unless StemSeparationSettings.enabled is true.
+    private let stemSeparation = StemSeparationRuntime()
     private var running = false
     private var hopRemainder: [Float] = []
     private var latest = RuntimeObservation(
@@ -96,6 +99,12 @@ final class AdaptiveRuntime: @unchecked Sendable {
         }
         output = HapticOutput(rumble: rumble)
 
+        // Start the (optional) stem-separation layer before the tap so it is
+        // ready for the first audio. Degrades to "off" on any failure.
+        if let output {
+            stemSeparation.start(sink: output)
+        }
+
         tap.onAudio = { [weak self] samples in
             self?.handleAudio(samples)
         }
@@ -113,6 +122,7 @@ final class AdaptiveRuntime: @unchecked Sendable {
             }
         } catch {
             tap.onAudio = nil
+            stemSeparation.stop()
             output?.stop()
             output = nil
             throw AdaptiveRuntimeError.tapFailed(error.localizedDescription)
@@ -126,6 +136,7 @@ final class AdaptiveRuntime: @unchecked Sendable {
     func stop() {
         tap.onAudio = nil
         tap.stop()
+        stemSeparation.stop()
         output?.stop()
         output = nil
         analyzer.reset()
@@ -138,6 +149,10 @@ final class AdaptiveRuntime: @unchecked Sendable {
     // MARK: - Pipeline
 
     private func handleAudio(_ samples: [Float]) {
+        // Feed the additive stem-separation layer first (async, non-blocking;
+        // no-op when the feature flag is off).
+        stemSeparation.push(samples)
+
         var sumSq: Float = 0
         for sample in samples {
             sumSq += sample * sample
