@@ -606,6 +606,12 @@ enum OJDBridge {
 
     private enum BridgeError: Error { case unavailable, unexpectedReply }
 
+    /// Read-only `ojd virtual show`. Used by PS emulation to see whether the
+    /// DualSense persona is already serving the connected controllers.
+    static func readVirtualReport(on installation: Installation) throws -> VirtualReport {
+        try readCLI(["virtual", "show"], on: installation)
+    }
+
     private static func readCLI<T: Decodable>(_ args: [String], timeout: Int = 2,
                                               on installation: Installation) throws -> T {
         let result = try invokeCLI(args, timeout: timeout, on: installation)

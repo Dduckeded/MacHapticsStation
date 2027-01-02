@@ -224,8 +224,11 @@ final class GameLauncherModel: ObservableObject, @preconcurrency GameLaunching {
             }
             let key = LaunchableGameScanner.launchSettingKey(for: bundle)
             let setting = snapshot.ojd.launchSettings[key] ?? .init()
+            // PS disguise, when enabled in PSEmulationStore, forces the DualSense
+            // persona so DualSense-aware games see 054C:0CE6. Default config is off.
+            let launchBackend = PSEmulationSession.shared.preferredLaunchBackend(backend)
             let preparation = OJDBridge.prepareLaunch(
-                environment: setting.environment, backend: backend,
+                environment: setting.environment, backend: launchBackend,
                 recordedOverrides: snapshot.preferences.appliedPersonaOverrides,
                 bundleURL: bundle.bundleURL,
                 useOJD: snapshot.preferences.useOJDMappings)
