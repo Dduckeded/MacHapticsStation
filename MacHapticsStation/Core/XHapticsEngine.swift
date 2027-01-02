@@ -280,11 +280,16 @@ enum XHapticsLauncher {
             for pid in bridges { kill(pid, SIGTERM) }
             try spawn(config.bridge, [state.path], log: "xinput-bridge.log", env: config.wineEnvironment)
         }
-        if engineRunning() { return }
+        if engineRunning() {
+            HapticsForwardingService.shared.engineSessionStarted()
+            return
+        }
         var env = config.wineEnvironment
         env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;winebrowser.exe=d;xinput1_4=n;xinput1_3=n;xinput9_1_0=n;d3d11=b;dxgi=b"
         try spawn(config.wineBinary, [#"C:\Program Files\Flydigi\Engine\xHaptics Engine.exe"#],
                   log: "loopback.log", env: env)
+        // Compatibility layer for non-Flydigi pads rides the engine session.
+        HapticsForwardingService.shared.engineSessionStarted()
     }
 
     static func refuseForeignListener() throws {
@@ -313,6 +318,8 @@ enum XHapticsLauncher {
 
     static func stop(killServer: Bool = false) {
         waitForPrewarm()
+        // The forwarding layer must not outlive the engine session.
+        HapticsForwardingService.shared.engineSessionStopped()
         guard config.isComplete, let lock = try? EngineFileLock(config.lockFile) else { return }
         defer { lock.unlock() }
         let initial = inspector.enginePIDs().union(inspector.bridgePIDs())

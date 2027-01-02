@@ -57,6 +57,7 @@ sources=(MacHapticsStation/MacHapticsStationApp.swift
 swiftc -parse-as-library -O \
   -target arm64-apple-macosx14.2 \
   -framework SwiftUI -framework AppKit -framework GameController -framework IOKit -framework IOBluetooth \
+  -framework CoreHaptics -framework ForceFeedback \
   "${sources[@]}" \
   -o "$app/Contents/MacOS/MacHapticsStation"
 
